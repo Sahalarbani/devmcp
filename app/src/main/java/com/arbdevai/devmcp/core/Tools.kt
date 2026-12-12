@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
@@ -40,6 +43,7 @@ import org.xmlpull.v1.XmlPullParser
  * v0.3.3: clipboard, network, process, archive (total 24 tool).
  * v0.4.0: ADB wireless ke HP lain (adb_pair/connect/disconnect/
  * devices/shell + push/pull/install/screencap, total 33 tool).
+ * v0.4.1: device (torch/volume/brightness/lock, total 34 tool).
  */
 class Tools(
     private val context: Context,
@@ -303,6 +307,19 @@ class Tools(
                 required = listOf("action"),
             ),
             handler = ::toolWake,
+        ),
+        ToolDef(
+            name = "device",
+            description = "Kontrol umum perangkat. action 'torch' {on: bool}: senter kamera nyala/mati. action 'volume' {level? 0-100}: volume stream musik persen; tanpa level = baca saja. action 'brightness' {level? 0-100}: kecerahan layar persen (mode manual); tanpa level = baca saja. action 'lock': kunci layar sekarang. Respons menyertakan nilai sesudah diubah. Baca volume/brightness boleh saat read-only; sisanya ditolak read-only.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "\"torch\", \"volume\", \"brightness\" atau \"lock\""),
+                    "on" to prop("boolean", "torch: true = senter nyala, false = mati"),
+                    "level" to prop("integer", "volume/brightness: level 0-100 persen; kosongkan untuk membaca nilai sekarang"),
+                ),
+                required = listOf("action"),
+            ),
+            handler = ::toolDevice,
         ),
         ToolDef(
             name = "clipboard",
@@ -574,6 +591,14 @@ class Tools(
         "input", "ui_tap", "install_apk" -> true
         "app" -> args.optString("action", "") == "launch"
         "wake" -> args.optString("action", "") in setOf("on", "off")
+        // v0.4.1: device torch/lock selalu mengubah keadaan;
+        // volume/brightness hanya bila level diisi (tanpa level = baca).
+        "device" -> when (args.optString("action", "")) {
+            "torch", "lock" -> true
+            "volume", "brightness" ->
+                args.has("level") && !args.isNull("level")
+            else -> true
+        }
         // v0.3.3: clipboard set + archive zip/unzip mengubah keadaan;
         // clipboard get, network, process, archive hash = baca.
         "clipboard" -> args.optString("action", "") == "set"
@@ -1554,6 +1579,229 @@ class Tools(
             listOf("settings", "get", "global", "stay_on_while_plugged_in"), 15
         )
         return result.stdout.trim().toIntOrNull()
+    }
+
+    // ------------------------------------------------------------------
+    // Tool v0.4.1: device (torch/volume/brightness/lock).
+    // Torch lewat CameraManager.setTorchMode; bila izin CAMERA belum
+    // ada, beri ke diri sendiri via root (pm grant) lalu ulangi —
+    // pola yang sama dengan appop clipboard. Brightness lewat
+    // Settings.System; WRITE_SETTINGS diberi via root appops bila
+    // canWrite masih false. Lock lewat root keyevent SLEEP (223),
+    // bukan POWER (26) yang toggle dan bisa menyalakan layar.
+    // ------------------------------------------------------------------
+
+    private fun toolDevice(args: JSONObject): JSONObject {
+        return when (val action = args.optString("action", "")) {
+            "torch" -> deviceTorch(args)
+            "volume" -> deviceVolume(args)
+            "brightness" -> deviceBrightness(args)
+            "lock" -> deviceLock()
+            else -> throw ToolException(
+                "action harus 'torch', 'volume', 'brightness', atau 'lock' " +
+                    "(diterima: '$action')"
+            )
+        }
+    }
+
+    private fun deviceTorch(args: JSONObject): JSONObject {
+        val on = args.opt("on") as? Boolean
+            ?: throw ToolException("on harus boolean (true = senter nyala)")
+        val cameraManager =
+            context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val cameraId = try {
+            cameraManager.cameraIdList.firstOrNull { id ->
+                cameraManager.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+        } catch (e: Exception) {
+            null
+        } ?: throw ToolException("perangkat tidak punya senter kamera")
+        registerTorchCallback(cameraManager)
+        try {
+            cameraManager.setTorchMode(cameraId, on)
+        } catch (e: SecurityException) {
+            // Izin CAMERA belum diberikan: beri ke diri sendiri via
+            // root lalu ulangi sekali (app sideload root, bukan Play).
+            RootExec.run(
+                "pm grant ${context.packageName} android.permission.CAMERA",
+                timeoutSec = 15,
+            )
+            try {
+                cameraManager.setTorchMode(cameraId, on)
+            } catch (e2: Exception) {
+                throw ToolException(
+                    "senter gagal diubah: ${e2.message}. Izin CAMERA " +
+                        "sudah dicoba diberi via root; cek izin kamera " +
+                        "DevMCP di pengaturan sistem."
+                )
+            }
+        } catch (e: Exception) {
+            throw ToolException("senter gagal diubah: ${e.message}")
+        }
+        torchOn = on
+        commandLog.logNote("device torch -> ${if (on) "nyala" else "mati"}")
+        return JSONObject()
+            .put("action", "torch")
+            .put("on", torchOn)
+            .put("camera_id", cameraId)
+    }
+
+    /** Sinkronkan state senter bila diubah dari luar app. */
+    private fun registerTorchCallback(cameraManager: CameraManager) {
+        if (torchCallbackRegistered) return
+        torchCallbackRegistered = true
+        try {
+            cameraManager.registerTorchCallback(
+                object : CameraManager.TorchCallback() {
+                    override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+                        torchOn = enabled
+                    }
+
+                    override fun onTorchModeUnavailable(cameraId: String) {
+                        torchOn = false
+                    }
+                },
+                null,
+            )
+        } catch (e: Exception) {
+            // Callback hanya sinkronisasi state; kegagalan tidak fatal.
+        }
+    }
+
+    private fun deviceVolume(args: JSONObject): JSONObject {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val stream = AudioManager.STREAM_MUSIC
+        val max = audio.getStreamMaxVolume(stream)
+        if (args.has("level") && !args.isNull("level")) {
+            val level = intArgStrict(args, "level")
+            if (level < 0 || level > 100) {
+                throw ToolException("level harus 0-100 persen")
+            }
+            val index = Math.round(level * max / 100.0f)
+                .coerceIn(0, max)
+            try {
+                audio.setStreamVolume(stream, index, 0)
+            } catch (e: SecurityException) {
+                throw ToolException(
+                    "volume gagal diubah: ${e.message}. Mode Jangan " +
+                        "Ganggu (DND) mungkin mengunci perubahan volume."
+                )
+            }
+            commandLog.logNote("device volume -> $level%")
+        }
+        val current = audio.getStreamVolume(stream)
+        val percent = if (max > 0) Math.round(current * 100.0f / max) else 0
+        return JSONObject()
+            .put("action", "volume")
+            .put("level", percent)
+            .put("index", current)
+            .put("max_index", max)
+            .put("stream", "music")
+    }
+
+    private fun deviceBrightness(args: JSONObject): JSONObject {
+        val resolver = context.contentResolver
+        if (args.has("level") && !args.isNull("level")) {
+            val level = intArgStrict(args, "level")
+            if (level < 0 || level > 100) {
+                throw ToolException("level harus 0-100 persen")
+            }
+            if (!android.provider.Settings.System.canWrite(context)) {
+                // Beri WRITE_SETTINGS ke diri sendiri via root appops.
+                RootExec.run(
+                    "appops set ${context.packageName} WRITE_SETTINGS allow",
+                    timeoutSec = 15,
+                )
+            }
+            if (!android.provider.Settings.System.canWrite(context)) {
+                throw ToolException(
+                    "kecerahan gagal diubah: izin WRITE_SETTINGS belum " +
+                        "ada walau sudah dicoba diberi via root. Beri " +
+                        "izin \"Ubah pengaturan sistem\" untuk DevMCP " +
+                        "di pengaturan sistem."
+                )
+            }
+            // Mode manual supaya nilai tidak ditimpa kecerahan adaptif.
+            android.provider.Settings.System.putInt(
+                resolver,
+                android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
+                android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+            )
+            val value = Math.round(level * 255 / 100.0f).coerceIn(1, 255)
+            val ok = android.provider.Settings.System.putInt(
+                resolver,
+                android.provider.Settings.System.SCREEN_BRIGHTNESS,
+                value,
+            )
+            if (!ok) throw ToolException("kecerahan gagal ditulis ke Settings.System")
+            commandLog.logNote("device brightness -> $level%")
+        }
+        val value = try {
+            android.provider.Settings.System.getInt(
+                resolver,
+                android.provider.Settings.System.SCREEN_BRIGHTNESS,
+            )
+        } catch (e: Exception) {
+            throw ToolException("kecerahan tidak terbaca: ${e.message}")
+        }
+        val mode = try {
+            android.provider.Settings.System.getInt(
+                resolver,
+                android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
+            )
+        } catch (e: Exception) {
+            android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+        }
+        return JSONObject()
+            .put("action", "brightness")
+            .put("level", Math.round(value * 100.0f / 255))
+            .put("value", value)
+            .put(
+                "mode",
+                if (mode == android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC) {
+                    "otomatis"
+                } else {
+                    "manual"
+                },
+            )
+    }
+
+    private fun deviceLock(): JSONObject {
+        val before = androidCmd(listOf("dumpsys", "power"), 15)
+        val awakeBefore = "mWakefulness=Awake" in before.stdout
+        if (!awakeBefore) {
+            commandLog.logNote("device lock -> layar sudah mati/terkunci")
+            return JSONObject()
+                .put("action", "lock")
+                .put("locked", true)
+                .put("already_locked", true)
+        }
+        // KEYCODE_SLEEP (223): tidur/kunci, tidak toggle seperti POWER.
+        val result = androidCmd(listOf("input", "keyevent", "223"), 15)
+        if (result.exitCode != 0) {
+            throw ToolException(
+                "kunci layar gagal (exit ${result.exitCode}): " +
+                    result.stderr.trim()
+            )
+        }
+        Thread.sleep(400)
+        val after = androidCmd(listOf("dumpsys", "power"), 15)
+        val awakeAfter = "mWakefulness=Awake" in after.stdout
+        commandLog.logNote(
+            "device lock -> " +
+                if (awakeAfter) "layar masih nyala sesudah keyevent" else "terkunci"
+        )
+        if (awakeAfter) {
+            throw ToolException(
+                "keyevent SLEEP terkirim tapi layar masih nyala; " +
+                    "perangkat mungkin menolak kunci dari input root."
+            )
+        }
+        return JSONObject()
+            .put("action", "lock")
+            .put("locked", true)
+            .put("already_locked", false)
     }
 
     // ------------------------------------------------------------------
@@ -2608,6 +2856,12 @@ class Tools(
 
     companion object {
         private const val MAX_OUTPUT = 20000
+        // State senter terakhir (v0.4.1), disinkronkan TorchCallback;
+        // Tools dibuat ulang tiap Start jadi state di companion.
+        @Volatile
+        private var torchOn = false
+        @Volatile
+        private var torchCallbackRegistered = false
         private const val MAX_FILE = 50000
         private const val CHUNK_MAX = 32768
         private const val ARCHIVE_MAX_ENTRIES = 20000

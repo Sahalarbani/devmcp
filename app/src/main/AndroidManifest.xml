@@ -20,6 +20,12 @@
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <!-- In-app update: install APK rilis baru dari folder update app. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- device torch: senter lewat CameraManager. CAMERA runtime
+         permission diberi ke diri sendiri via root bila belum ada. -->
+    <uses-permission android:name="android.permission.FLASHLIGHT" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- device brightness: tulis Settings.System (appop diberi via root). -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
 
     <application
         android:allowBackup="false"

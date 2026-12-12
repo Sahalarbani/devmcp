@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -91,6 +92,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.arbdevai.devmcp.core.AdbDevice
 import com.arbdevai.devmcp.core.AdbWirelessManager
+import com.arbdevai.devmcp.core.CommandHistory
+import com.arbdevai.devmcp.core.CommandHistoryEntry
+import com.arbdevai.devmcp.core.CommandResult
 import com.arbdevai.devmcp.core.LogClassifier
 import com.arbdevai.devmcp.core.LogKind
 import com.arbdevai.devmcp.core.ServerState
@@ -131,6 +135,9 @@ private enum class LogFilter(val label: String) {
     SEMUA("Semua"),
     ERROR("Error"),
     TUNNEL("Tunnel"),
+    // Riwayat perintah terstruktur dari commands.log (v0.4.1),
+    // bukan filter baris log UI.
+    PERINTAH("Perintah"),
 }
 
 class MainActivity : ComponentActivity() {
@@ -289,7 +296,7 @@ private fun DevMcpScreen() {
                         onStart = { onStart() },
                         onStop = { DevMcpService.stop(context) },
                     )
-                    Tab.LOG -> LogTab(logLines)
+                    Tab.LOG -> LogTab(logLines, status.workDirPath)
                     Tab.SETTINGS -> SettingsTab(
                         storageGranted = storageGranted,
                         installGranted = installGranted,
@@ -697,7 +704,7 @@ private fun SectionLabel(text: String) {
 
 /** Tab Log: layar penuh, berwarna per baris, chip filter (mockup). */
 @Composable
-private fun LogTab(logLines: List<String>) {
+private fun LogTab(logLines: List<String>, workDirPath: String) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var filter by remember { mutableStateOf(LogFilter.SEMUA) }
@@ -706,7 +713,27 @@ private fun LogTab(logLines: List<String>) {
             LogFilter.SEMUA -> logLines
             LogFilter.ERROR -> logLines.filter { LogClassifier.isErrorOrWarning(it) }
             LogFilter.TUNNEL -> logLines.filter { LogClassifier.isTunnel(it) }
+            LogFilter.PERINTAH -> emptyList()
         }
+    }
+    // Riwayat perintah (v0.4.1): parse commands.log di folder kerja,
+    // dimuat ulang saat chip Perintah dipilih dan saat log bertambah.
+    var history by remember { mutableStateOf<List<CommandHistoryEntry>>(emptyList()) }
+    LaunchedEffect(filter, logLines.size, workDirPath) {
+        if (filter == LogFilter.PERINTAH) {
+            history = withContext(Dispatchers.IO) {
+                val base = workDirPath.ifEmpty { DevMcpService.WORK_DIR_PATH }
+                CommandHistory.load(java.io.File(base, "logs/commands.log"))
+            }
+        }
+    }
+    val copyText = if (filter == LogFilter.PERINTAH) {
+        history.joinToString("\n") { entry ->
+            "[${entry.time}] ${entry.tool} (${entry.result.name.lowercase()}): " +
+                entry.summary
+        }
+    } else {
+        visible.joinToString("\n")
     }
     Column {
         Row(
@@ -714,37 +741,43 @@ private fun LogTab(logLines: List<String>) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            LogFilter.entries.forEach { item ->
-                val active = item == filter
-                Box(
-                    modifier = Modifier
-                        .background(
-                            if (active) Lime else Color.Transparent,
-                            RoundedCornerShape(999.dp),
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                LogFilter.entries.forEach { item ->
+                    val active = item == filter
+                    Box(
+                        modifier = Modifier
+                            .background(
+                                if (active) Lime else Color.Transparent,
+                                RoundedCornerShape(999.dp),
+                            )
+                            .border(
+                                1.dp,
+                                if (active) Lime else Color(0xFF333333),
+                                RoundedCornerShape(999.dp),
+                            )
+                            .clickable { filter = item }
+                            .padding(horizontal = 13.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            item.label,
+                            color = if (active) Color.Black else Color(0xFFBBBBBB),
+                            fontSize = 12.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
                         )
-                        .border(
-                            1.dp,
-                            if (active) Lime else Color(0xFF333333),
-                            RoundedCornerShape(999.dp),
-                        )
-                        .clickable { filter = item }
-                        .padding(horizontal = 13.dp, vertical = 5.dp),
-                ) {
-                    Text(
-                        item.label,
-                        color = if (active) Color.Black else Color(0xFFBBBBBB),
-                        fontSize = 12.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                    )
+                    }
                 }
             }
-            Spacer(Modifier.weight(1f))
             Text(
                 "Salin log",
                 color = Lime,
                 fontSize = 13.sp,
-                modifier = Modifier.clickable(enabled = visible.isNotEmpty()) {
-                    clipboard.setText(AnnotatedString(visible.joinToString("\n")))
+                modifier = Modifier.clickable(enabled = copyText.isNotEmpty()) {
+                    clipboard.setText(AnnotatedString(copyText))
                     Toast.makeText(context, "Log disalin", Toast.LENGTH_SHORT).show()
                 },
             )
@@ -759,8 +792,80 @@ private fun LogTab(logLines: List<String>) {
             )
         }
         Spacer(Modifier.height(10.dp))
-        LogView(visible, Modifier.weight(1f))
+        if (filter == LogFilter.PERINTAH) {
+            HistoryView(history, Modifier.weight(1f))
+        } else {
+            LogView(visible, Modifier.weight(1f))
+        }
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+/**
+ * Riwayat perintah terstruktur (v0.4.1): waktu, nama tool,
+ * ringkasan, hasil berwarna (sukses lime, gagal merah, ditolak
+ * kuning), terbaru di atas, maks 200 dari commands.log.
+ */
+@Composable
+private fun HistoryView(
+    entries: List<CommandHistoryEntry>,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(LogBoxBg, RoundedCornerShape(14.dp))
+            .border(1.dp, Border, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        if (entries.isEmpty()) {
+            Text(
+                "Belum ada riwayat perintah. Riwayat dibaca dari " +
+                    "logs/commands.log di folder kerja sesudah agen " +
+                    "menjalankan tool.",
+                color = TextMuted,
+                fontSize = 11.sp,
+            )
+        } else {
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                itemsIndexed(entries) { index, entry ->
+                    if (index > 0) HorizontalDivider(color = DividerColor)
+                    val (resultLabel, resultColor) = when (entry.result) {
+                        CommandResult.SUKSES -> "sukses" to Lime
+                        CommandResult.GAGAL -> "gagal" to ErrorRed
+                        CommandResult.DITOLAK -> "ditolak" to WarningYellow
+                    }
+                    Column(modifier = Modifier.padding(vertical = 7.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                entry.time,
+                                color = LogTimestamp,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                entry.tool,
+                                color = CommandCyan,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(resultLabel, color = resultColor, fontSize = 11.sp)
+                        }
+                        Text(
+                            entry.summary,
+                            color = LogInfo,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
