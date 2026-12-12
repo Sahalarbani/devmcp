@@ -1,17 +1,25 @@
 package com.arbdevai.devmcp.core
 
+import android.util.Base64
+import android.util.Xml
 import java.io.File
 import java.io.RandomAccessFile
+import java.io.StringReader
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
 
 /**
- * Registry tool MCP Bagian 1. Nama, skema argumen, dan format respons
- * sama persis dengan server Python lama (mcp_server.py) supaya klien
- * devbox-mcp.py tetap jalan tanpa perubahan. Tool sisanya (file chunk,
- * screencap, input, ui_dump, app, screenrecord, install_apk, wake)
- * menyusul di Bagian 2; shell PTY dibuang permanen.
+ * Registry tool MCP. Nama, skema argumen, dan format respons sama
+ * persis dengan server Python lama (mcp_server.py) supaya klien
+ * devbox-mcp.py tetap jalan tanpa perubahan. Shell PTY
+ * (shell_start/send/read/kill) dibuang permanen; 18 tool sisanya ada.
+ * Tool Android (screencap/input/ui_dump/app/screenrecord/install_apk/
+ * wake) jalan lewat root shell native, bukan chroot lagi.
  */
 class Tools(
     private val baseDir: File,
@@ -105,6 +113,142 @@ class Tools(
                 required = emptyList(),
             ),
             handler = ::toolLogcat,
+        ),
+        ToolDef(
+            name = "read_file",
+            description = "Read a text file from the phone.",
+            inputSchema = schema(
+                properties = mapOf("path" to prop("string", null)),
+                required = listOf("path"),
+            ),
+            handler = ::toolReadFile,
+        ),
+        ToolDef(
+            name = "write_file",
+            description = "Write text to a file on the phone, creating parent directories.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "path" to prop("string", null),
+                    "content" to prop("string", null),
+                ),
+                required = listOf("path", "content"),
+            ),
+            handler = ::toolWriteFile,
+        ),
+        ToolDef(
+            name = "read_file_chunk",
+            description = "Read a file (binary-safe) as base64, in chunks of up to 32 KB. Loop with increasing offset until eof is true.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "path" to prop("string", null),
+                    "offset" to prop("integer", "Byte offset, default 0"),
+                    "length" to prop("integer", "Bytes to read, default 32768, max 32768"),
+                ),
+                required = listOf("path"),
+            ),
+            handler = ::toolReadFileChunk,
+        ),
+        ToolDef(
+            name = "write_file_chunk",
+            description = "Write base64 data to a file (binary-safe). mode overwrite truncates then writes at offset 0; mode append writes at the given offset, or at end of file if offset is omitted.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "path" to prop("string", null),
+                    "offset" to prop("integer", "Byte offset; ignored for overwrite, optional for append"),
+                    "data" to prop("string", "Base64-encoded bytes"),
+                    "mode" to prop("string", "\"overwrite\" or \"append\", default \"append\""),
+                ),
+                required = listOf("path", "data"),
+            ),
+            handler = ::toolWriteFileChunk,
+        ),
+        ToolDef(
+            name = "screencap",
+            description = "Capture the phone screen to a PNG file. Returns the path and size; download it with read_file_chunk.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "path" to prop("string", "Destination path; default devbox-mcp/screencaps/screencap-<timestamp>-<rand>.png"),
+                ),
+                required = emptyList(),
+            ),
+            handler = ::toolScreencap,
+        ),
+        ToolDef(
+            name = "input",
+            description = "Simulate Android input (tap, swipe, keyevent, text) — for remote click-testing of apps. Coordinates are absolute screen pixels (0..10000). text: the Android input command sends spaces as %s, so a literal % in text may be altered.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "\"tap\", \"swipe\", \"keyevent\" or \"text\""),
+                    "x" to prop("integer", "tap: X coordinate, 0..10000"),
+                    "y" to prop("integer", "tap: Y coordinate, 0..10000"),
+                    "x1" to prop("integer", "swipe: start X, 0..10000"),
+                    "y1" to prop("integer", "swipe: start Y, 0..10000"),
+                    "x2" to prop("integer", "swipe: end X, 0..10000"),
+                    "y2" to prop("integer", "swipe: end Y, 0..10000"),
+                    "duration" to prop("integer", "swipe: duration in ms, default 300, max 60000"),
+                    "key" to JSONObject()
+                        .put("type", JSONArray(listOf("integer", "string")))
+                        .put("description", "keyevent: keycode number 0..255 or name like KEYCODE_HOME / HOME"),
+                    "text" to prop("string", "text: string to type, max 500 chars"),
+                ),
+                required = listOf("action"),
+            ),
+            handler = ::toolInput,
+        ),
+        ToolDef(
+            name = "ui_dump",
+            description = "Dump UI hierarchy layar saat ini (uiautomator dump, read-only). Kembalikan ringkasan node + elemen clickable (teks, resource-id, bounds, center untuk tap) + XML lengkap (dipotong bila besar; file penuh tersimpan dan bisa diunduh).",
+            inputSchema = schema(
+                properties = emptyMap(),
+                required = emptyList(),
+            ),
+            handler = ::toolUiDump,
+        ),
+        ToolDef(
+            name = "app",
+            description = "App Android. action 'current' (read-only): app/package + activity yang sedang tampil, via dumpsys. action 'launch': buka app by package — resolve launcher activity lalu am start. Launch HANYA dengan izin eksplisit user; jangan launch diam-diam saat user sedang memakai HP.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "\"current\" atau \"launch\""),
+                    "package" to prop("string", "launch: nama package Android, mis. com.whatsapp"),
+                ),
+                required = listOf("action"),
+            ),
+            handler = ::toolApp,
+        ),
+        ToolDef(
+            name = "screenrecord",
+            description = "Rekam layar ke file MP4 (via screenrecord). Kembalikan path + ukuran + durasi + apakah layar sedang nyala (bila layar mati, rekaman hitam). Unduh via read_file_chunk.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "duration" to prop("integer", "Durasi detik, 1..180, default 10"),
+                    "path" to prop("string", "Destination path; default devbox-mcp/recordings/rec-<timestamp>-<rand>.mp4"),
+                ),
+                required = emptyList(),
+            ),
+            handler = ::toolScreenrecord,
+        ),
+        ToolDef(
+            name = "install_apk",
+            description = "Install APK dari file di HP (upload dulu via write_file_chunk). Validasi: file ada, berekstensi .apk, magic ZIP. Kembalikan success + output pm install. Install HANYA dengan izin eksplisit user per APK — jangan pernah install diam-diam.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "path" to prop("string", "Path APK di HP"),
+                ),
+                required = listOf("path"),
+            ),
+            handler = ::toolInstallApk,
+        ),
+        ToolDef(
+            name = "wake",
+            description = "Jaga layar tetap nyala selama tes. action 'on'/'off'/'status'. Pakai settings put global stay_on_while_plugged_in (7/0). Hanya berlaku saat HP di-charge; kembalikan ke 'off' setelah tes.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "\"on\", \"off\" atau \"status\""),
+                ),
+                required = listOf("action"),
+            ),
+            handler = ::toolWake,
         ),
     )
 
@@ -266,6 +410,538 @@ class Tools(
     }
 
     // ------------------------------------------------------------------
+    // Tool file (Bagian 2)
+    // ------------------------------------------------------------------
+
+    private fun toolReadFile(args: JSONObject): JSONObject {
+        val file = resolve(args.optString("path", ""))
+        if (!file.isFile) {
+            throw ToolException("[Errno 2] No such file or directory: '${file.absolutePath}'")
+        }
+        var text = String(file.readBytes(), Charsets.UTF_8)
+        if (text.length > MAX_FILE) {
+            text = text.substring(0, MAX_FILE) + "\n...[dipotong, total ${text.length} karakter]"
+        }
+        return JSONObject().put("path", file.absolutePath).put("content", text)
+    }
+
+    private fun toolWriteFile(args: JSONObject): JSONObject {
+        val file = resolve(args.optString("path", ""))
+        val content = args.optString("content", "")
+        file.parentFile?.mkdirs()
+        file.writeText(content)
+        return JSONObject().put("path", file.absolutePath).put("bytes", content.length)
+    }
+
+    private fun toolReadFileChunk(args: JSONObject): JSONObject {
+        val file = resolve(args.optString("path", ""))
+        val offset = args.optLong("offset", 0L)
+        var length = args.optInt("length", 0)
+        if (length == 0) length = CHUNK_MAX
+        if (length < 1 || length > CHUNK_MAX) {
+            throw ToolException("length harus 1..$CHUNK_MAX")
+        }
+        if (offset < 0) throw ToolException("offset tidak boleh negatif")
+        if (!file.isFile) {
+            throw ToolException("[Errno 2] No such file or directory: '${file.absolutePath}'")
+        }
+        val total = file.length()
+        val data = ByteArray(length)
+        var read = 0
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(offset)
+            while (read < length) {
+                val n = raf.read(data, read, length - read)
+                if (n < 0) break
+                read += n
+            }
+        }
+        val chunk = if (read == length) data else data.copyOf(read)
+        return JSONObject()
+            .put("path", file.absolutePath)
+            .put("data", Base64.encodeToString(chunk, Base64.NO_WRAP))
+            .put("offset", offset)
+            .put("length", read)
+            .put("total", total)
+            .put("eof", offset + read >= total)
+    }
+
+    private fun toolWriteFileChunk(args: JSONObject): JSONObject {
+        val file = resolve(args.optString("path", ""))
+        val mode = args.optString("mode", "").ifEmpty { "append" }
+        if (mode !in listOf("overwrite", "append")) {
+            throw ToolException("mode harus 'overwrite' atau 'append'")
+        }
+        val data = try {
+            Base64.decode(args.optString("data", ""), Base64.DEFAULT)
+        } catch (e: IllegalArgumentException) {
+            throw ToolException("data bukan base64 valid: ${e.message}")
+        }
+        file.parentFile?.mkdirs()
+        if (mode == "overwrite") {
+            file.writeBytes(data)
+        } else {
+            RandomAccessFile(file, "rw").use { raf ->
+                if (args.has("offset") && !args.isNull("offset")) {
+                    raf.seek(args.optLong("offset", 0L))
+                } else {
+                    raf.seek(raf.length())
+                }
+                raf.write(data)
+            }
+        }
+        return JSONObject()
+            .put("path", file.absolutePath)
+            .put("bytes_written", data.size)
+            .put("total", file.length())
+    }
+
+    // ------------------------------------------------------------------
+    // Tool Android (Bagian 2): screencap, input, ui_dump, app,
+    // screenrecord, install_apk, wake. Semua lewat root shell native;
+    // file sementara di /data/local/tmp lalu disalin root ke tujuan
+    // (app tidak bisa membaca /data/local/tmp karena SELinux).
+    // ------------------------------------------------------------------
+
+    private fun toolScreencap(args: JSONObject): JSONObject {
+        val dest = resolve(
+            args.optString("path", "").ifEmpty {
+                "devbox-mcp/screencaps/screencap-${stamp()}-${randomHex(3)}.png"
+            }
+        )
+        dest.parentFile?.mkdirs()
+        val tmp = "/data/local/tmp/mcp-screencap-${randomHex(4)}.png"
+        val cmd = "/system/bin/screencap -p ${shellQuote(tmp)}; ec=\$?; " +
+            "if [ \$ec -eq 0 ]; then cp ${shellQuote(tmp)} ${shellQuote(dest.absolutePath)} " +
+            "&& chmod 666 ${shellQuote(dest.absolutePath)}; ec=\$?; fi; " +
+            "rm -f ${shellQuote(tmp)}; exit \$ec"
+        val result = RootExec.run(cmd, timeoutSec = 30)
+        if (result.exitCode != 0) {
+            throw ToolException(
+                "screencap gagal (exit ${result.exitCode}): ${result.stderr.trim()}"
+            )
+        }
+        if (!dest.isFile) throw ToolException("screencap tidak menghasilkan file")
+        val magic = dest.inputStream().use { it.readNBytesCompat(8) }
+        if (!magic.contentEquals(PNG_MAGIC)) {
+            dest.delete()
+            throw ToolException("screencap menghasilkan file bukan PNG")
+        }
+        val size = dest.length()
+        commandLog.logNote("screencap -> ${dest.absolutePath} ($size byte)")
+        return JSONObject().put("path", dest.absolutePath).put("size", size)
+    }
+
+    private fun toolInput(args: JSONObject): JSONObject {
+        val action = args.optString("action", "")
+        if (action !in listOf("tap", "swipe", "keyevent", "text")) {
+            throw ToolException("action harus salah satu: tap, swipe, keyevent, text")
+        }
+        val argv = mutableListOf("/system/bin/input")
+        var textForLog: String? = null
+        when (action) {
+            "tap" -> {
+                argv += listOf("tap", inputCoord(args, "x").toString(), inputCoord(args, "y").toString())
+            }
+            "swipe" -> {
+                val duration = if (args.has("duration") && !args.isNull("duration")) {
+                    intArgStrict(args, "duration")
+                } else {
+                    300
+                }
+                if (duration < 0 || duration > 60000) {
+                    throw ToolException("duration harus 0..60000 ms")
+                }
+                argv += listOf(
+                    "swipe",
+                    inputCoord(args, "x1").toString(), inputCoord(args, "y1").toString(),
+                    inputCoord(args, "x2").toString(), inputCoord(args, "y2").toString(),
+                    duration.toString(),
+                )
+            }
+            "keyevent" -> {
+                if (!args.has("key") || args.isNull("key")) {
+                    throw ToolException("keyevent butuh key")
+                }
+                argv += listOf("keyevent", inputKeyArg(args.opt("key")))
+            }
+            else -> { // text
+                val text = args.opt("text") as? String
+                if (text.isNullOrEmpty()) {
+                    throw ToolException("text harus string tidak kosong")
+                }
+                if (text.length > 500) {
+                    throw ToolException("text maksimal 500 karakter")
+                }
+                textForLog = text
+                argv += listOf("text", text)
+            }
+        }
+        // Tiap argumen di-quote: teks apa pun tidak bisa jadi injeksi shell.
+        val result = RootExec.run(argv.joinToString(" ") { shellQuote(it) }, timeoutSec = 15)
+        if (action == "text") {
+            commandLog.logNote("input text (${textForLog?.length ?: 0} karakter, exit ${result.exitCode})")
+        } else {
+            commandLog.logNote("input ${argv.drop(1).joinToString(" ")} (exit ${result.exitCode})")
+        }
+        return JSONObject()
+            .put("action", action)
+            .put("exit_code", result.exitCode)
+            .put("stdout", truncate(result.stdout))
+            .put("stderr", truncate(result.stderr))
+    }
+
+    private fun toolUiDump(args: JSONObject): JSONObject {
+        val tmp = "/data/local/tmp/mcp-uidump-${randomHex(4)}.xml"
+        // Environment Android lengkap dipanen dari /proc/1/environ seperti
+        // server lama: tanpa BOOTCLASSPATH dkk app_process (uiautomator)
+        // gagal diam-diam. Nilai env tidak mengandung spasi.
+        val cmd = "export \$(tr '\\0' '\\n' < /proc/1/environ | " +
+            "grep -E '^(BOOTCLASSPATH|DEX2OATBOOTCLASSPATH|ANDROID_DATA|ANDROID_ROOT|" +
+            "ANDROID_STORAGE|EXTERNAL_STORAGE|ANDROID_ART_ROOT|ANDROID_I18N_ROOT|" +
+            "ANDROID_TZDATA_ROOT)=' | tr '\\n' ' '); " +
+            "/system/bin/uiautomator dump ${shellQuote(tmp)}; ec=\$?; " +
+            "if [ \$ec -eq 0 ]; then cat ${shellQuote(tmp)}; ec=\$?; fi; " +
+            "rm -f ${shellQuote(tmp)}; exit \$ec"
+        val result = RootExec.run(cmd, timeoutSec = 60)
+        if (result.exitCode != 0) {
+            throw ToolException(
+                "uiautomator dump gagal (exit ${result.exitCode}): " +
+                    (result.stderr + result.stdout).trim()
+            )
+        }
+        val xmlText = result.stdout
+        if (xmlText.isBlank()) {
+            throw ToolException(
+                "uiautomator dump tidak menghasilkan file " +
+                    "(cek logcat; kemungkinan environment Android tidak lengkap)"
+            )
+        }
+        var nodeCount = 0
+        val clickable = JSONArray()
+        try {
+            val parser = Xml.newPullParser()
+            parser.setInput(StringReader(xmlText))
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG && parser.name == "node") {
+                    nodeCount++
+                    if (parser.getAttributeValue(null, "clickable") == "true" &&
+                        clickable.length() < 100
+                    ) {
+                        val bounds = parser.getAttributeValue(null, "bounds") ?: ""
+                        val parsed = parseBounds(bounds)
+                        val center: Any = if (parsed != null) {
+                            JSONArray(
+                                listOf(
+                                    (parsed[0] + parsed[2]) / 2,
+                                    (parsed[1] + parsed[3]) / 2,
+                                )
+                            )
+                        } else {
+                            JSONObject.NULL
+                        }
+                        clickable.put(
+                            JSONObject()
+                                .put("text", parser.getAttributeValue(null, "text") ?: "")
+                                .put("resource-id", parser.getAttributeValue(null, "resource-id") ?: "")
+                                .put("class", parser.getAttributeValue(null, "class") ?: "")
+                                .put("content-desc", parser.getAttributeValue(null, "content-desc") ?: "")
+                                .put("bounds", bounds)
+                                .put("center", center)
+                        )
+                    }
+                }
+                event = parser.next()
+            }
+        } catch (e: Exception) {
+            throw ToolException("XML hierarchy tidak bisa diparse: ${e.message}")
+        }
+        val dest = resolve("devbox-mcp/ui_dumps/ui-${stamp()}-${randomHex(3)}.xml")
+        dest.parentFile?.mkdirs()
+        dest.writeText(xmlText)
+        commandLog.logNote(
+            "ui_dump -> ${dest.absolutePath} (${xmlText.length} byte, " +
+                "$nodeCount node, ${clickable.length()} clickable)"
+        )
+        return JSONObject()
+            .put("path", dest.absolutePath)
+            .put("size", xmlText.length)
+            .put("nodes", nodeCount)
+            .put("clickable", clickable)
+            .put("xml", truncate(xmlText))
+    }
+
+    private fun toolApp(args: JSONObject): JSONObject {
+        val action = args.optString("action", "")
+        if (action == "current") {
+            val activities = androidCmd(listOf("dumpsys", "activity", "activities"), 30)
+            for (line in activities.stdout.lineSequence()) {
+                if ("topResumedActivity=" in line || "ResumedActivity:" in line) {
+                    val parsed = parseActivityRecord(line)
+                    if (parsed != null) {
+                        return JSONObject()
+                            .put("package", parsed.first)
+                            .put("activity", parsed.second)
+                            .put("source", "dumpsys activity")
+                    }
+                }
+            }
+            val windows = androidCmd(listOf("dumpsys", "window", "windows"), 30)
+            for (line in windows.stdout.lineSequence()) {
+                if ("mCurrentFocus" in line || "mFocusedApp" in line) {
+                    val parsed = parseActivityRecord(line)
+                    if (parsed != null) {
+                        return JSONObject()
+                            .put("package", parsed.first)
+                            .put("activity", parsed.second)
+                            .put("source", "dumpsys window")
+                    }
+                }
+            }
+            throw ToolException("tidak bisa menentukan app yang sedang tampil (dumpsys kosong?)")
+        }
+        if (action == "launch") {
+            val pkg = validatePackage(args.opt("package"))
+            val resolveResult = androidCmd(
+                listOf(
+                    "cmd", "package", "resolve-activity", "--brief",
+                    "-a", "android.intent.action.MAIN",
+                    "-c", "android.intent.category.LAUNCHER", pkg,
+                ),
+                30,
+            )
+            val out = resolveResult.stdout + resolveResult.stderr
+            if ("No activity found" in out) {
+                throw ToolException("package $pkg tidak punya launcher activity")
+            }
+            val lines = out.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+            val component = lines.lastOrNull() ?: ""
+            if ("/" !in component) {
+                throw ToolException(
+                    "resolve-activity tidak mengembalikan komponen untuk $pkg: ${out.trim().take(300)}"
+                )
+            }
+            val startResult = androidCmd(listOf("am", "start", "-n", component), 30)
+            val out2 = (startResult.stdout + startResult.stderr).trim()
+            if (startResult.exitCode != 0 || "Error" in out2) {
+                throw ToolException("am start gagal (exit ${startResult.exitCode}): ${out2.take(500)}")
+            }
+            commandLog.logNote("app launch $component (exit ${startResult.exitCode})")
+            return JSONObject()
+                .put("package", pkg)
+                .put("activity", component)
+                .put("exit_code", startResult.exitCode)
+                .put("output", truncate(out2))
+        }
+        throw ToolException("action harus 'launch' atau 'current'")
+    }
+
+    private fun toolScreenrecord(args: JSONObject): JSONObject {
+        val duration = if (args.has("duration") && !args.isNull("duration")) {
+            intArgStrict(args, "duration")
+        } else {
+            10
+        }
+        if (duration < 1 || duration > 180) {
+            throw ToolException("duration harus 1..180 detik")
+        }
+        val power = androidCmd(listOf("dumpsys", "power"), 15)
+        val awake = "mWakefulness=Awake" in power.stdout
+        val dest = resolve(
+            args.optString("path", "").ifEmpty {
+                "devbox-mcp/recordings/rec-${stamp()}-${randomHex(3)}.mp4"
+            }
+        )
+        dest.parentFile?.mkdirs()
+        val tmp = "/data/local/tmp/mcp-rec-${randomHex(4)}.mp4"
+        val cmd = "/system/bin/screenrecord --time-limit $duration ${shellQuote(tmp)}; ec=\$?; " +
+            "if [ \$ec -eq 0 ]; then cp ${shellQuote(tmp)} ${shellQuote(dest.absolutePath)} " +
+            "&& chmod 666 ${shellQuote(dest.absolutePath)}; ec=\$?; fi; " +
+            "rm -f ${shellQuote(tmp)}; exit \$ec"
+        val result = RootExec.run(cmd, timeoutSec = (duration + 30).toLong())
+        if (result.exitCode != 0) {
+            throw ToolException(
+                "screenrecord gagal (exit ${result.exitCode}): ${result.stderr.trim()}"
+            )
+        }
+        if (!dest.isFile) throw ToolException("screenrecord tidak menghasilkan file")
+        val size = dest.length()
+        if (size < 1000) {
+            throw ToolException("screenrecord menghasilkan file terlalu kecil ($size byte)")
+        }
+        val header = dest.inputStream().use { it.readNBytesCompat(12) }
+        if (header.size < 12 || String(header.copyOfRange(4, 8), Charsets.US_ASCII) != "ftyp") {
+            dest.delete()
+            throw ToolException("screenrecord menghasilkan file bukan MP4")
+        }
+        commandLog.logNote(
+            "screenrecord -> ${dest.absolutePath} ($size byte, $duration dtk, layar " +
+                (if (awake) "nyala" else "MATI — rekaman hitam") + ")"
+        )
+        return JSONObject()
+            .put("path", dest.absolutePath)
+            .put("size", size)
+            .put("duration", duration)
+            .put("screen_on", awake)
+    }
+
+    private fun toolInstallApk(args: JSONObject): JSONObject {
+        val file = resolve(args.optString("path", ""))
+        if (!file.isFile) throw ToolException("file APK tidak ada: ${file.absolutePath}")
+        if (!file.name.lowercase().endsWith(".apk")) {
+            throw ToolException("file harus berekstensi .apk")
+        }
+        val size = file.length()
+        if (size < 1000 || size > 500_000_000) {
+            throw ToolException("ukuran APK tidak wajar: $size byte")
+        }
+        val magic = file.inputStream().use { it.readNBytesCompat(4) }
+        if (!magic.contentEquals(ZIP_MAGIC)) {
+            throw ToolException("file bukan APK valid (magic ZIP tidak cocok)")
+        }
+        val tmp = "/data/local/tmp/mcp-install-${randomHex(4)}.apk"
+        val cmd = "cp ${shellQuote(file.absolutePath)} ${shellQuote(tmp)} && " +
+            "chmod 644 ${shellQuote(tmp)} && " +
+            "/system/bin/pm install ${shellQuote(tmp)}; ec=\$?; " +
+            "rm -f ${shellQuote(tmp)}; exit \$ec"
+        val result = RootExec.run(cmd, timeoutSec = 180)
+        val out = (result.stdout + result.stderr).trim()
+        val success = result.exitCode == 0 && "Success" in out
+        commandLog.logNote(
+            "install_apk ${file.name} ($size byte) -> " +
+                (if (success) "Success" else "GAGAL") + ": ${out.take(200)}"
+        )
+        return JSONObject()
+            .put("path", file.absolutePath)
+            .put("size", size)
+            .put("success", success)
+            .put("exit_code", result.exitCode)
+            .put("output", truncate(out))
+    }
+
+    private fun toolWake(args: JSONObject): JSONObject {
+        val action = args.optString("action", "")
+        if (action == "status") {
+            val value = wakeGet()
+            return JSONObject()
+                .put("stay_on", (value ?: 0) != 0)
+                .put("value", value ?: JSONObject.NULL)
+        }
+        val (target, want) = when (action) {
+            "on" -> "7" to 7
+            "off" -> "0" to 0
+            else -> throw ToolException("action harus 'on', 'off', atau 'status'")
+        }
+        val result = androidCmd(
+            listOf("settings", "put", "global", "stay_on_while_plugged_in", target), 15
+        )
+        if (result.exitCode != 0) {
+            throw ToolException(
+                "settings put gagal (exit ${result.exitCode}): ${result.stderr.trim()}"
+            )
+        }
+        val got = wakeGet()
+        if (got != want) {
+            throw ToolException("stay_on tidak berubah seperti diminta (mau $want, terbaca $got)")
+        }
+        commandLog.logNote("wake $action (stay_on_while_plugged_in=$got)")
+        return JSONObject().put("stay_on", (got ?: 0) != 0).put("value", got ?: JSONObject.NULL)
+    }
+
+    private fun wakeGet(): Int? {
+        val result = androidCmd(
+            listOf("settings", "get", "global", "stay_on_while_plugged_in"), 15
+        )
+        return result.stdout.trim().toIntOrNull()
+    }
+
+    /** Jalankan binary /system/bin lewat root shell, argumen di-quote satu-satu. */
+    private fun androidCmd(argv: List<String>, timeoutSec: Long): ExecResult {
+        val full = listOf("/system/bin/${argv.first()}") + argv.drop(1)
+        return RootExec.run(full.joinToString(" ") { shellQuote(it) }, timeoutSec)
+    }
+
+    private fun stamp(): String =
+        SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+
+    /** Integer ketat seperti isinstance(int) Python: Double/Boolean ditolak. */
+    private fun intArgStrict(args: JSONObject, name: String): Int {
+        return when (val value = args.opt(name)) {
+            is Int -> value
+            is Long -> {
+                if (value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
+                    value.toInt()
+                } else {
+                    throw ToolException("$name harus integer")
+                }
+            }
+            else -> throw ToolException("$name harus integer")
+        }
+    }
+
+    private fun inputCoord(args: JSONObject, name: String): Int {
+        val value = intArgStrict(args, name)
+        if (value < 0 || value > 10000) {
+            throw ToolException("$name harus 0..10000")
+        }
+        return value
+    }
+
+    private fun inputKeyArg(key: Any?): String {
+        return when (key) {
+            is Int, is Long -> {
+                val n = (key as Number).toLong()
+                if (n in 0..255) n.toString()
+                else throw ToolException("key angka harus 0..255")
+            }
+            is String -> {
+                val s = key.trim()
+                if (s.isNotEmpty() && s.all { it.isDigit() }) {
+                    val n = s.toLongOrNull()
+                    if (n != null && n in 0..255) return n.toString()
+                    throw ToolException("key angka harus 0..255")
+                }
+                var name = s.uppercase()
+                if (name.startsWith("KEYCODE_")) name = name.removePrefix("KEYCODE_")
+                if (name.length == 1 && name[0].isLetterOrDigit()) {
+                    return "KEYCODE_$name"
+                }
+                if (name in INPUT_KEY_NAMES) return "KEYCODE_$name"
+                throw ToolException("key tidak dikenal: $key")
+            }
+            else -> throw ToolException("key harus angka atau nama key")
+        }
+    }
+
+    private fun parseBounds(bounds: String): IntArray? {
+        return try {
+            val parts = bounds.replace("][", ",").trim('[', ']').split(",")
+            if (parts.size != 4) return null
+            IntArray(4) { parts[it].trim().toInt() }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun validatePackage(pkg: Any?): String {
+        if (pkg !is String || !PACKAGE_RE.matches(pkg)) {
+            throw ToolException(
+                "package harus nama package Android yang valid (mis. com.whatsapp)"
+            )
+        }
+        return pkg
+    }
+
+    private fun parseActivityRecord(line: String): Pair<String, String>? {
+        val match = ACTIVITY_RE.find(line) ?: return null
+        val pkg = match.groupValues[1]
+        var act = match.groupValues[2]
+        if (act.startsWith(".")) act = pkg + act
+        return pkg to act
+    }
+
+    // ------------------------------------------------------------------
     // Helper
     // ------------------------------------------------------------------
 
@@ -309,6 +985,35 @@ class Tools(
 
     companion object {
         private const val MAX_OUTPUT = 20000
+        private const val MAX_FILE = 50000
+        private const val CHUNK_MAX = 32768
+        private val PNG_MAGIC = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
+        )
+        private val ZIP_MAGIC = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
+        private val PACKAGE_RE = Regex("^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+$")
+        private val ACTIVITY_RE = Regex("([a-z][a-z0-9_.]*)/([^\\s}]+)")
+        private val INPUT_KEY_NAMES = (
+            "HOME BACK MENU SEARCH APP_SWITCH POWER SLEEP WAKEUP " +
+                "VOLUME_UP VOLUME_DOWN VOLUME_MUTE MUTE ENTER TAB SPACE DEL ESCAPE " +
+                "DPAD_UP DPAD_DOWN DPAD_LEFT DPAD_RIGHT DPAD_CENTER CAMERA CALL ENDCALL " +
+                "MEDIA_PLAY MEDIA_PAUSE MEDIA_PLAY_PAUSE MEDIA_NEXT MEDIA_PREVIOUS " +
+                "MEDIA_STOP MEDIA_RECORD MEDIA_EJECT HEADSETHOOK NOTIFICATION SYSRQ BREAK " +
+                "MOVE_HOME MOVE_END PAGE_UP PAGE_DOWN INSERT FORWARD FORWARD_DEL " +
+                "BRIGHTNESS_UP BRIGHTNESS_DOWN ASSIST VOICE_ASSIST WINDOW GUIDE DVR " +
+                "TV_POWER TV_INPUT STB_POWER STB_INPUT TV CALENDAR CONTACTS MUSIC " +
+                "CALCULATOR CUT COPY PASTE ENVELOPE EXPLORER FUNCTION " +
+                "META_LEFT META_RIGHT CTRL_LEFT CTRL_RIGHT ALT_LEFT ALT_RIGHT " +
+                "SHIFT_LEFT SHIFT_RIGHT CAPS_LOCK NUM_LOCK SCROLL_LOCK " +
+                "F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 " +
+                "PLUS MINUS EQUALS AT STAR POUND COMMA PERIOD SEMICOLON SLASH " +
+                "GRAVE APOSTROPHE LEFT_BRACKET RIGHT_BRACKET BACKSLASH " +
+                "STEM_PRIMARY STEM_1 STEM_2 STEM_3 " +
+                "NAVIGATE_PREVIOUS NAVIGATE_NEXT NAVIGATE_IN NAVIGATE_OUT MEDIA_TOP_MENU " +
+                "PAIRING PROG_RED PROG_GREEN PROG_YELLOW PROG_BLUE CHANNEL_UP CHANNEL_DOWN " +
+                "0 1 2 3 4 5 6 7 8 9 " +
+                "A B C D E F G H I J K L M N O P Q R S T U V W X Y Z"
+            ).split(" ").toSet()
 
         private fun prop(type: String, description: String?): JSONObject {
             val obj = JSONObject().put("type", type)
@@ -331,4 +1036,16 @@ class Tools(
             return obj
         }
     }
+}
+
+/** Baca sampai [count] byte (pengganti InputStream.readNBytes, API 33+). */
+private fun java.io.InputStream.readNBytesCompat(count: Int): ByteArray {
+    val buf = ByteArray(count)
+    var read = 0
+    while (read < count) {
+        val n = read(buf, read, count - read)
+        if (n < 0) break
+        read += n
+    }
+    return if (read == count) buf else buf.copyOf(read)
 }

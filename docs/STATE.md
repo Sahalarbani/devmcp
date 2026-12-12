@@ -2,6 +2,19 @@
 
 ## Status
 
+- Bagian 2 v0.2.0 (vc3): 11 tool tambahan persis mcp_server.py —
+  read_file, write_file, read_file_chunk, write_file_chunk (base64
+  chunk 32 KB), screencap, input (tap/swipe/keyevent/text, validasi
+  sama), ui_dump (uiautomator + env dipanen dari /proc/1/environ,
+  parse XML XmlPullParser, clickable maks 100), app (current/launch),
+  screenrecord, install_apk, wake. Total 18 tool (PTY shell_* dibuang
+  permanen). Tool Android lewat root shell native; file sementara
+  /data/local/tmp disalin root ke tujuan + chmod 666 karena app tidak
+  bisa membaca /data/local/tmp (SELinux). Belum terbukti di HP.
+- Fix v0.1.1 (vc2) CI hijau run 48989369054 (commit 9464a4e), release
+  terbit, APK 38.868.357 byte sha256
+  72a1781b269f1c0929f1bfb2b4f79694fb5725fc4700b568f05dff9b1aa7399a,
+  cert sama v0.1.0, assets/cacert.pem terbukti di dalam APK.
 - Bug v0.1.0 (tes HP user 2026-12-12 22:02 WIB): server MCP + root jalan,
   tapi cloudflared mati exit 255 seketika tiap Start. Penyebab tidak
   terlihat karena TunnelManager memfilter baris log cloudflared (hanya
