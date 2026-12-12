@@ -414,6 +414,71 @@ class Tools(
             ),
             handler = ::toolAdbShell,
         ),
+        ToolDef(
+            name = "adb_push",
+            description = "Push satu file dari folder kerja DevMCP ke HP lain yang terhubung ADB wireless (protokol sync). local_path relatif folder kerja, remote_path absolut di HP satunya (berakhiran / = folder tujuan).",
+            inputSchema = schema(
+                properties = mapOf(
+                    "local_path" to prop("string", "Path file lokal relatif folder kerja"),
+                    "remote_path" to prop("string", "Path absolut tujuan di HP satunya, mis. /sdcard/Download/file.txt"),
+                    "serial" to prop("string", "Serial perangkat tujuan"),
+                    "host" to prop("string", "IP/hostname perangkat tujuan"),
+                    "port" to prop("integer", "Port connect perangkat tujuan"),
+                    "timeout" to prop("integer", "Timeout detik, default 300, maks 1800"),
+                ),
+                required = listOf("local_path", "remote_path"),
+            ),
+            handler = ::toolAdbPush,
+        ),
+        ToolDef(
+            name = "adb_pull",
+            description = "Pull satu file dari HP lain yang terhubung ADB wireless ke folder kerja DevMCP (protokol sync). remote_path absolut di HP satunya; local_path opsional relatif folder kerja (default nama file remote di folder kerja).",
+            inputSchema = schema(
+                properties = mapOf(
+                    "remote_path" to prop("string", "Path absolut file di HP satunya"),
+                    "local_path" to prop("string", "Path tujuan lokal relatif folder kerja"),
+                    "serial" to prop("string", "Serial perangkat sumber"),
+                    "host" to prop("string", "IP/hostname perangkat sumber"),
+                    "port" to prop("integer", "Port connect perangkat sumber"),
+                    "timeout" to prop("integer", "Timeout detik, default 300, maks 1800"),
+                ),
+                required = listOf("remote_path"),
+            ),
+            handler = ::toolAdbPull,
+        ),
+        ToolDef(
+            name = "adb_install",
+            description = "Streaming install APK dari folder kerja DevMCP ke HP lain yang terhubung ADB wireless (cmd package install -S, tanpa file sementara di HP tujuan). Install HANYA dengan izin eksplisit user per APK.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "local_path" to prop("string", "Path APK lokal relatif folder kerja"),
+                    "serial" to prop("string", "Serial perangkat tujuan"),
+                    "host" to prop("string", "IP/hostname perangkat tujuan"),
+                    "port" to prop("integer", "Port connect perangkat tujuan"),
+                    "timeout" to prop("integer", "Timeout detik, default 300, maks 1800"),
+                ),
+                required = listOf("local_path"),
+            ),
+            handler = ::toolAdbInstall,
+        ),
+        ToolDef(
+            name = "adb_screencap",
+            description = "Screencap layar HP lain yang terhubung ADB wireless ke folder kerja (screencaps/). format png/jpeg, max_width, quality sama seperti screencap lokal. Read-only: boleh saat mode read-only.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "serial" to prop("string", "Serial perangkat tujuan"),
+                    "host" to prop("string", "IP/hostname perangkat tujuan"),
+                    "port" to prop("integer", "Port connect perangkat tujuan"),
+                    "path" to prop("string", "Path tujuan lokal; default screencaps/adb-screencap-<timestamp>-<rand>.<ext>"),
+                    "format" to prop("string", "\"png\" (default) atau \"jpeg\""),
+                    "max_width" to prop("integer", "Lebar maksimum px, resize proporsional"),
+                    "quality" to prop("integer", "Kualitas JPEG 1..100, default 70"),
+                    "timeout" to prop("integer", "Timeout detik, default 60, maks 300"),
+                ),
+                required = emptyList(),
+            ),
+            handler = ::toolAdbScreencap,
+        ),
     )
 
     private val byName: Map<String, ToolDef> = registry.associateBy { it.name }
@@ -2194,6 +2259,224 @@ class Tools(
             .put("exit_code", result.exitCode)
             .put("stdout_truncated", result.stdoutTruncated)
             .put("stderr_truncated", result.stderrTruncated)
+    }
+
+    private fun adbTimeout(args: JSONObject, defaultSec: Int, maxSec: Int): Int {
+        var timeout = if (args.has("timeout") && !args.isNull("timeout")) {
+            intArgStrict(args, "timeout")
+        } else {
+            defaultSec
+        }
+        if (timeout <= 0) timeout = defaultSec
+        if (timeout > maxSec) timeout = maxSec
+        return timeout
+    }
+
+    private fun toolAdbPush(args: JSONObject): JSONObject {
+        val localArg = args.optString("local_path", "")
+        if (localArg.isEmpty()) throw ToolException("local_path kosong")
+        val remotePath = args.optString("remote_path", "")
+        if (remotePath.isEmpty()) throw ToolException("remote_path kosong")
+        val localFile = resolve(localArg)
+        val result = try {
+            AdbWirelessManager.push(
+                localFile = localFile,
+                remotePathRaw = remotePath,
+                serial = args.optString("serial", "").ifEmpty { null },
+                host = args.optString("host", "").ifEmpty { null },
+                port = adbArgPort(args, required = false),
+                timeoutSec = adbTimeout(args, 300, 1800),
+            )
+        } catch (e: AdbWirelessException) {
+            throw ToolException(e.message ?: "push ADB gagal")
+        }
+        commandLog.logNote(
+            "adb push ${result.localPath} -> ${result.serial}:" +
+                "${result.remotePath} (${result.size} byte)"
+        )
+        return JSONObject()
+            .put("serial", result.serial)
+            .put("local_path", result.localPath)
+            .put("remote_path", result.remotePath)
+            .put("size", result.size)
+    }
+
+    private fun toolAdbPull(args: JSONObject): JSONObject {
+        val remotePath = args.optString("remote_path", "")
+        if (remotePath.isEmpty()) throw ToolException("remote_path kosong")
+        val localArg = args.optString("local_path", "")
+        val remoteName = remotePath.trimEnd('/').substringAfterLast('/')
+            .ifEmpty { "hasil-pull" }
+        val destFile = when {
+            localArg.isEmpty() -> File(baseDir, remoteName)
+            localArg.endsWith("/") -> File(resolve(localArg), remoteName)
+            else -> {
+                val resolved = resolve(localArg)
+                if (resolved.isDirectory) File(resolved, remoteName)
+                else resolved
+            }
+        }
+        val result = try {
+            AdbWirelessManager.pull(
+                remotePathRaw = remotePath,
+                destFile = destFile,
+                serial = args.optString("serial", "").ifEmpty { null },
+                host = args.optString("host", "").ifEmpty { null },
+                port = adbArgPort(args, required = false),
+                timeoutSec = adbTimeout(args, 300, 1800),
+            )
+        } catch (e: AdbWirelessException) {
+            throw ToolException(e.message ?: "pull ADB gagal")
+        }
+        commandLog.logNote(
+            "adb pull ${result.serial}:${result.remotePath} -> " +
+                "${result.localPath} (${result.size} byte)"
+        )
+        return JSONObject()
+            .put("serial", result.serial)
+            .put("local_path", result.localPath)
+            .put("remote_path", result.remotePath)
+            .put("size", result.size)
+    }
+
+    private fun toolAdbInstall(args: JSONObject): JSONObject {
+        val localArg = args.optString("local_path", "")
+        if (localArg.isEmpty()) throw ToolException("local_path kosong")
+        val localFile = resolve(localArg)
+        if (!localFile.isFile) {
+            throw ToolException("file APK tidak ada: ${localFile.absolutePath}")
+        }
+        if (!localFile.name.lowercase().endsWith(".apk")) {
+            throw ToolException("file harus berekstensi .apk: ${localFile.name}")
+        }
+        val magic = localFile.inputStream().use { it.readNBytesCompat(4) }
+        if (!magic.contentEquals(ZIP_MAGIC)) {
+            throw ToolException("file bukan APK valid (magic ZIP tidak cocok)")
+        }
+        val result = try {
+            AdbWirelessManager.install(
+                localFile = localFile,
+                serial = args.optString("serial", "").ifEmpty { null },
+                host = args.optString("host", "").ifEmpty { null },
+                port = adbArgPort(args, required = false),
+                timeoutSec = adbTimeout(args, 300, 1800),
+            )
+        } catch (e: AdbWirelessException) {
+            commandLog.logNote(
+                "adb install ${localFile.absolutePath} gagal"
+            )
+            throw ToolException(e.message ?: "install ADB gagal")
+        }
+        commandLog.logNote(
+            "adb install ${result.localPath} -> ${result.serial} " +
+                "berhasil (${result.size} byte)"
+        )
+        return JSONObject()
+            .put("serial", result.serial)
+            .put("local_path", result.localPath)
+            .put("size", result.size)
+            .put("success", true)
+            .put("stdout", truncate(result.stdout))
+            .put("stderr", truncate(result.stderr))
+            .put("exit_code", result.exitCode)
+    }
+
+    private fun toolAdbScreencap(args: JSONObject): JSONObject {
+        val formatRaw = args.optString("format", "png").lowercase()
+        val format = when (formatRaw) {
+            "png" -> "png"
+            "jpeg", "jpg" -> "jpeg"
+            else -> throw ToolException("format harus 'png' atau 'jpeg'")
+        }
+        val maxWidth = if (args.has("max_width") && !args.isNull("max_width")) {
+            intArgStrict(args, "max_width")
+        } else {
+            null
+        }
+        if (maxWidth != null && (maxWidth < 100 || maxWidth > 10000)) {
+            throw ToolException("max_width harus 100..10000")
+        }
+        val quality = if (args.has("quality") && !args.isNull("quality")) {
+            intArgStrict(args, "quality")
+        } else {
+            70
+        }
+        if (quality < 1 || quality > 100) {
+            throw ToolException("quality harus 1..100")
+        }
+        val captured = try {
+            AdbWirelessManager.screencapPng(
+                serial = args.optString("serial", "").ifEmpty { null },
+                host = args.optString("host", "").ifEmpty { null },
+                port = adbArgPort(args, required = false),
+                timeoutSec = adbTimeout(args, 60, 300),
+            )
+        } catch (e: AdbWirelessException) {
+            throw ToolException(e.message ?: "screencap ADB gagal")
+        }
+        val png = captured.pngBytes
+        if (png.size < PNG_MAGIC.size ||
+            !png.copyOfRange(0, PNG_MAGIC.size).contentEquals(PNG_MAGIC)
+        ) {
+            throw ToolException(
+                "screencap ${captured.serial} menghasilkan file bukan PNG"
+            )
+        }
+        val ext = if (format == "jpeg") "jpg" else "png"
+        val dest = resolve(
+            args.optString("path", "").ifEmpty {
+                "screencaps/adb-screencap-${stamp()}-${randomHex(3)}.$ext"
+            }
+        )
+        dest.parentFile?.mkdirs()
+        var width = 0
+        var height = 0
+        if (format == "png" && maxWidth == null) {
+            dest.writeBytes(png)
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(png, 0, png.size, opts)
+            width = opts.outWidth
+            height = opts.outHeight
+        } else {
+            val original = BitmapFactory.decodeByteArray(png, 0, png.size)
+                ?: throw ToolException(
+                    "screencap PNG ${captured.serial} tidak bisa didekode"
+                )
+            val scaled = if (maxWidth != null && original.width > maxWidth) {
+                val targetHeight =
+                    (original.height.toLong() * maxWidth / original.width)
+                        .toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(original, maxWidth, targetHeight, true)
+            } else {
+                original
+            }
+            width = scaled.width
+            height = scaled.height
+            FileOutputStream(dest).use { out ->
+                val ok = if (format == "jpeg") {
+                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                } else {
+                    scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+                if (!ok) {
+                    throw ToolException("kompres screencap ADB ke $format gagal")
+                }
+            }
+            if (scaled !== original) scaled.recycle()
+            original.recycle()
+        }
+        val size = dest.length()
+        commandLog.logNote(
+            "adb screencap ${captured.serial} -> ${dest.absolutePath} " +
+                "($size byte, $format ${width}x$height)"
+        )
+        return JSONObject()
+            .put("serial", captured.serial)
+            .put("path", dest.absolutePath)
+            .put("size", size)
+            .put("format", format)
+            .put("width", width)
+            .put("height", height)
     }
 
     /** Jalankan binary /system/bin lewat root shell, argumen di-quote satu-satu. */

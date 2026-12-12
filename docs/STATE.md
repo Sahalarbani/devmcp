@@ -2,6 +2,91 @@
 
 ## Status
 
+- v0.4.0 (vc14): fitur ADB wireless (permintaan user 2026-12-13):
+  dari HP utama, agen bisa pair/connect ke HP lain Android 11+
+  yang mendukung Wireless debugging, lalu shell, transfer file,
+  install APK, dan screencap di HP itu. Sembilan tool baru,
+  total 33 tool. Pendekatan sama persis dengan DrxTool yang
+  pairing-nya terbukti di Android 14: libadb-android 3.1.1
+  (JitPack, com.github.MuntashirAkon:libadb-android), pairing
+  SPAKE2/TLS, tanpa binary adb. Dependensi vendored disalin dari
+  DrxTool ke app/libs/: conscrypt-android-2.5.3.aar (wajib:
+  libadb memanggil refleksi org.conscrypt.Conscrypt
+  .exportKeyingMaterial untuk SPAKE2, Conscrypt platform Android
+  14 tidak punya method itu), spongycastle core/prov/bcpkix
+  1.58.0.0 (sertifikat pairing; BouncyCastle platform dipangkas).
+  Kunci pairing RSA 2048 + sertifikat self-signed CN=DevMCP di
+  filesDir/adb/ (adbkey.pkcs8 + adbkey.crt), dibuat sekali,
+  tidak pernah masuk log/repo; kode pairing 6 digit tidak
+  disimpan dan tidak masuk log (pesan exception disanitasi).
+  Conscrypt provider dipasang lazy saat ADB pertama dipakai,
+  bukan saat app Start. Model perangkat: satu manager koneksi
+  per host, perangkat dikenal dipersist (host, port pairing,
+  port connect, status pair, terakhir terlihat, error terakhir)
+  karena port pairing dan port connect Wireless debugging
+  berbeda; serial = host:portConnect (atau host:portPairing
+  sebelum connect). Alur user di HP satunya: Developer options
+  > Wireless debugging ON > "Pair device with pairing code"
+  tampil IP + port pairing + kode 6 digit -> adb_pair
+  {host, port, code}; sesudah pair, layar Wireless debugging
+  menampilkan IP + port connect (berbeda) -> adb_connect
+  {host, port}. Tool: adb_pair {host, port, code} ->
+  {paired, device, message}; adb_connect {host, port} ->
+  {connected, device}; adb_disconnect {serial?, host?, port?}
+  (kosong = semua) -> {disconnected, count}; adb_devices {} ->
+  {count, connected_count, devices[{serial, host, port,
+  connect_port, pairing_port, paired, connected, status,
+  last_seen_ms, last_error}]}; adb_shell {command, serial?,
+  host?, port?, timeout? default 60 maks 300} ->
+  {serial, stdout, stderr, exit_code, stdout_truncated,
+  stderr_truncated} lewat protokol shell v2 (shell,v2,raw:)
+  diparse manual, stdout/stderr/exit terpisah, cap 1 MB per
+  stream; adb_push {local_path (relatif folder kerja),
+  remote_path absolut, serial?, host?, port?, timeout? default
+  300 maks 1800} -> {serial, local_path, remote_path, size}
+  lewat protokol sync ADB (SEND/DATA/DONE, mode 0100644, chunk
+  64 KB; remote_path berakhiran "/" = nama file lokal
+  ditambahkan); adb_pull {remote_path, local_path?, serial?,
+  host?, port?, timeout?} -> {serial, local_path, remote_path,
+  size} lewat sync RECV, cap 2 GB, tulis .part lalu rename,
+  partial dihapus bila gagal; adb_install {local_path APK di
+  folder kerja, serial?, host?, port?, timeout?} -> {serial,
+  local_path, size, success, stdout, stderr, exit_code}
+  streaming install shell v2 (cmd package install -S <size>
+  -r -t, APK dikirim sebagai stdin, tanpa file sementara di HP
+  tujuan, sukses hanya exit 0 + stdout mengandung Success);
+  adb_screencap {serial?, host?, port?, path?, format png|jpeg,
+  max_width?, quality?, timeout?} -> {serial, path, size,
+  format, width, height}, screencap -p biner di HP lain (cap
+  50 MB), disimpan screencaps/ folder kerja, kompres sama
+  seperti screencap lokal. Resolusi perangkat: serial cocok
+  serial/host/host:portPairing/host:portConnect, atau host+port;
+  tanpa penyebutan hanya boleh bila tepat satu terhubung, banyak
+  kandidat = error berisi daftar serial, dikenal tapi belum
+  terhubung = error menyuruh adb_connect. Operasi stream per
+  perangkat diserialisasi (stream shell paralel bisa macet,
+  pelajaran DrxTool), pair/connect/disconnect diserialisasi
+  global, timeout menutup stream (blocking read tidak merespons
+  interrupt). UI: seksi "ADB wireless" di Pengaturan sebelum
+  Keamanan — penjelasan langkah di HP satunya, daftar perangkat
+  + status + error terakhir, tombol Putus/Sambung/Isi form per
+  perangkat, form pair manual (host, port pairing, kode 6 digit
+  field password dibersihkan sesudah percobaan) + form connect
+  (port connect). Gerbang: toggle "Izinkan ADB" di Keamanan
+  default ON (mati = semua adb_* ditolak kecuali adb_devices);
+  mode read-only menolak adb_pair, adb_connect, adb_disconnect,
+  adb_shell, adb_push, adb_pull, adb_install; adb_devices dan
+  adb_screencap boleh. Log perintah adb_shell/push/pull/install/
+  screencap hanya path/serial/ukuran/status, isi file dan kode
+  pairing tidak masuk log. Dua bagian: Bagian 1 koneksi+shell+
+  UI+gerbang CI awal MERAH run 49021659704 (internal Session
+  mengekspos private-in-file DevMcpAdbConnectionManager), fix
+  visibilitas CI hijau run 49021928640 (2e27da8); Bagian 2
+  push/pull/install/screencap = commit Release v0.4.0. Allowlist
+  klien agen (devbox-mcp.py) perlu ditambah tool adb_* agar
+  bisa dipanggil dari klien. Belum terbukti: pair/connect/
+  shell/push/pull/install/screencap ke HP kedua asli (menunggu
+  user menyiapkan HP satunya + Wireless debugging).
 - v0.3.4 (vc13): paket "keandalan + UX" + dua perbaikan tes live
   v0.3.3. Process top cepat: versi lama loop shell per proses
   (cat+tr+echo, 3 fork x ~600 proses x 2 snapshot) TIMEOUT 30 detik
