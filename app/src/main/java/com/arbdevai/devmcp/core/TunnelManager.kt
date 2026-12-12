@@ -51,6 +51,16 @@ import java.util.concurrent.atomic.AtomicInteger
  * "Connection terminated" menurunkannya. Bila proses mati sendiri
  * selagi service jalan, di-restart maks 5x dengan jeda 5 detik;
  * hitungan percobaan reset saat koneksi berhasil.
+ *
+ * Token tahan tempelan kotor (v0.2.3): token dinormalisasi dan
+ * divalidasi formatnya secara lokal (base64 -> JSON {a,t,s}, lihat
+ * TokenNormalizer) sebelum cloudflared dijalankan. Token tidak valid
+ * -> tunnel ERROR dengan pesan jelas, cloudflared tidak dijalankan.
+ * Bila cloudflared tetap membalas "Provided Tunnel token is not
+ * valid" (format lolos tapi token ditolak, mis. sudah di-rotate),
+ * restart loop dihentikan — kegagalan itu tidak sembuh sendiri.
+ * Panjang token + 4 awal + 4 akhir (tersamar) selalu di-log supaya
+ * tempelan terpotong terlihat tanpa membocorkan token.
  */
 class TunnelManager(private val context: Context) {
     private val shouldRun = AtomicBoolean(false)
@@ -64,13 +74,40 @@ class TunnelManager(private val context: Context) {
     private var token: String = ""
     @Volatile
     private var prepared = false
+    @Volatile
+    private var tokenRejected = false
 
     fun start(tunnelToken: String) {
-        token = tunnelToken.trim()
+        // Normalisasi lapis kedua (Settings sudah menormalisasi saat
+        // disimpan): buang semua whitespace, ekstrak substring token
+        // dari tempelan kotor seperti perintah install utuh.
+        token = TokenNormalizer.normalizeTunnelToken(tunnelToken)
         SecretRedactor.register(token)
-        shouldRun.set(true)
         restartAttempts.set(0)
+        tokenRejected = false
         prepared = false
+        if (!TokenNormalizer.isValidTunnelToken(token)) {
+            // Format token rusak (tempelan terpotong / teks ekstra):
+            // cloudflared pasti menolaknya, jadi jangan dijalankan dan
+            // jangan masuk restart loop. Pesan jelas + log tersamar
+            // supaya user tahu harus menyalin ulang tokennya saja.
+            shouldRun.set(false)
+            val message = "token tunnel formatnya tidak valid " +
+                "(${token.length} karakter) — salin ulang token dari " +
+                "dashboard Cloudflare, tempel tokennya saja"
+            ServerState.update {
+                it.copy(
+                    tunnelState = TunnelState.ERROR,
+                    tunnelConnections = 0,
+                    lastError = message,
+                )
+            }
+            ServerState.log("tunnel GAGAL: $message")
+            ServerState.log("token tunnel tersamar: ${TokenNormalizer.mask(token)}")
+            return
+        }
+        shouldRun.set(true)
+        ServerState.log("token tunnel diterima: ${TokenNormalizer.mask(token)}")
         launch()
     }
 
@@ -243,12 +280,13 @@ class TunnelManager(private val context: Context) {
     /**
      * Tulis token tunnel ke file privat filesDir (chmod 600) untuk
      * --token-file. cloudflared jalan sebagai root via su, jadi tetap
-     * bisa membaca file milik app ini. Token tidak pernah di-log.
+     * bisa membaca file milik app ini. Token dinormalisasi ulang
+     * sebelum ditulis (lapis terakhir) dan tidak pernah di-log.
      */
     private fun writeTokenFile(): File? {
         val file = File(context.filesDir, "tunnel-token")
         return try {
-            file.writeText(token, Charsets.UTF_8)
+            file.writeText(TokenNormalizer.normalizeTunnelToken(token), Charsets.UTF_8)
             try {
                 Os.chmod(file.absolutePath, 0b110_000_000) // 0600
             } catch (e: Exception) {
@@ -293,6 +331,25 @@ class TunnelManager(private val context: Context) {
         // penyebabnya karena baris fatal ikut terfilter di sini.
         ServerState.log("cloudflared: ${trimmed.take(400)}")
         when {
+            line.contains("Provided Tunnel token is not valid") -> {
+                // Format lolos validasi lokal tapi token ditolak
+                // (mis. sudah di-rotate/dicabut): tidak akan sembuh
+                // sendiri, watch() menghentikan restart loop.
+                tokenRejected = true
+                val message = "cloudflared menolak token tunnel " +
+                    "(${TokenNormalizer.mask(token)}). Token mungkin " +
+                    "sudah di-rotate atau dicabut di dashboard " +
+                    "Cloudflare — salin token yang aktif, tempel ulang " +
+                    "di setting, lalu Stop dan Start lagi."
+                ServerState.update {
+                    it.copy(
+                        tunnelState = TunnelState.ERROR,
+                        tunnelConnections = 0,
+                        lastError = message,
+                    )
+                }
+                ServerState.log("tunnel GAGAL: $message")
+            }
             line.contains("Registered tunnel connection") -> {
                 val count = connections.incrementAndGet()
                 restartAttempts.set(0)
@@ -328,6 +385,19 @@ class TunnelManager(private val context: Context) {
         connections.set(0)
         if (!shouldRun.get()) return
         ServerState.log("tunnel proses berhenti (exit $exitCode)")
+        if (tokenRejected) {
+            // Token ditolak cloudflared: restart tidak akan mengubah
+            // hasil, berhenti di sini dengan ERROR yang sudah terpasang.
+            shouldRun.set(false)
+            ServerState.update {
+                it.copy(tunnelState = TunnelState.ERROR, tunnelConnections = 0)
+            }
+            ServerState.log(
+                "tunnel restart dihentikan: token ditolak cloudflared, " +
+                    "tidak akan sembuh sendiri"
+            )
+            return
+        }
         ServerState.update {
             it.copy(tunnelState = TunnelState.ERROR, tunnelConnections = 0)
         }
@@ -335,7 +405,7 @@ class TunnelManager(private val context: Context) {
     }
 
     private fun scheduleRestart() {
-        if (!shouldRun.get()) return
+        if (!shouldRun.get() || tokenRejected) return
         val attempt = restartAttempts.incrementAndGet()
         if (attempt > MAX_RESTARTS) {
             ServerState.update {

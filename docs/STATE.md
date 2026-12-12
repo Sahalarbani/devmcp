@@ -2,6 +2,24 @@
 
 ## Status
 
+- v0.2.3 (vc6): token tunnel tahan tempelan kotor + validasi lokal.
+  Latar: v0.2.2 di HP user berhenti "Provided Tunnel token is not
+  valid" (exit 255, restart loop 5x); jalur token di code bersih dan
+  v0.2.1 terbukti berisi token benar, jadi isi field berubah di
+  antara tes (kemungkinan rotate + tempelan tidak utuh / teks
+  ekstra). Perubahan (core/TokenNormalizer.kt baru): normalisasi
+  saat disimpan (Settings) DAN sebelum token-file ditulis
+  (TunnelManager) — buang semua whitespace, ekstrak substring token
+  (eyJ + base64 >= 100) dari tempelan perintah install utuh; token
+  MCP buang semua whitespace. Validasi format lokal sebelum
+  cloudflared jalan: base64-decode -> JSON {a,t,s} terisi; tidak
+  valid -> tunnel ERROR pesan Indonesia jelas, cloudflared tidak
+  dijalankan. Log tersamar selalu: panjang + 4 awal + 4 akhir token
+  (saat diterima maupun ditolak) untuk diagnosis tempelan terpotong
+  tanpa membocorkan token. Balasan cloudflared "Provided Tunnel
+  token is not valid" menghentikan restart loop (ERROR, pesan token
+  mungkin sudah di-rotate/dicabut). Tunnel tersambung belum terbukti,
+  butuh tes HP user.
 - v0.2.2 (vc5): fix bug tunnel dari log HP user 2026-12-12 23:08 WIB
   + keamanan token. Akar bug: `--loglevel` ditaruh sesudah `run`
   padahal itu TUNNEL COMMAND OPTION (wajib sebelum `run`) ->

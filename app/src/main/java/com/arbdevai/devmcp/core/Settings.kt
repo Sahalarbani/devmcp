@@ -7,6 +7,10 @@ import android.content.SharedPreferences
  * Setting privat aplikasi. Token MCP dan token tunnel hanya disimpan di
  * sini (SharedPreferences MODE_PRIVATE, allowBackup=false) dan tidak
  * pernah ditulis ke log atau repo.
+ *
+ * Token dinormalisasi saat disimpan (lihat TokenNormalizer): tempelan
+ * kotor — whitespace di tengah, perintah install utuh dari dashboard —
+ * dibersihkan di sini supaya yang tersimpan selalu tokennya saja.
  */
 class Settings(context: Context) {
     private val prefs: SharedPreferences =
@@ -14,11 +18,13 @@ class Settings(context: Context) {
 
     var mcpToken: String
         get() = prefs.getString(KEY_MCP_TOKEN, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_MCP_TOKEN, value.trim()).apply()
+        set(value) = prefs.edit()
+            .putString(KEY_MCP_TOKEN, TokenNormalizer.normalizeMcpToken(value)).apply()
 
     var tunnelToken: String
         get() = prefs.getString(KEY_TUNNEL_TOKEN, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_TUNNEL_TOKEN, value.trim()).apply()
+        set(value) = prefs.edit()
+            .putString(KEY_TUNNEL_TOKEN, TokenNormalizer.normalizeTunnelToken(value)).apply()
 
     var autostart: Boolean
         get() = prefs.getBoolean(KEY_AUTOSTART, false)
