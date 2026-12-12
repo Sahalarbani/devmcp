@@ -2,7 +2,34 @@
 
 ## Status
 
-- Bagian 1 dibangun 2026-12-12. Repo `Sahalarbani/devmcp`, v0.1.0.
+- Bug v0.1.0 (tes HP user 2026-12-12 22:02 WIB): server MCP + root jalan,
+  tapi cloudflared mati exit 255 seketika tiap Start. Penyebab tidak
+  terlihat karena TunnelManager memfilter baris log cloudflared (hanya
+  ERR / error+failed yang ditampilkan). Tersangka utama dari analisis
+  binary Go di Android: (1) DNS — resolver Go membaca /etc/resolv.conf
+  yang tidak ada di Android, fallback 127.0.0.1:53 pasti gagal;
+  (2) TLS — crypto/x509 tidak menemukan CA sistem (/etc/ssl/certs tidak
+  ada). Keduanya terverifikasi ada di string binary terpin
+  (/etc/resolv.conf, 127.0.0.1:53, SSL_CERT_FILE, TUNNEL_TOKEN).
+- Fix v0.1.1 (vc2): semua baris stdout+stderr cloudflared diteruskan ke
+  log app prefix "cloudflared:"; cek `libcloudflared.so --version` saat
+  Start; bundel CA Mozilla assets/cacert.pem (189.475 byte, 113 cert,
+  sha256 e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12)
+  disalin ke filesDir + SSL_CERT_FILE; HOME=filesDir; token di-trim;
+  cloudflared jalan lewat sesi su (script via stdin, token via env
+  TUNNEL_TOKEN, tidak masuk argv) dan /etc/resolv.conf dipastikan
+  berisi nameserver 1.1.1.1/8.8.8.8 di sesi yang sama (tulis langsung
+  -> bind-mount file -> bind-mount salinan direktori /etc), hasil
+  di-log. Fix belum terbukti di HP sampai user tes v0.1.1.
+- Bagian 1 SELESAI 2026-12-12: CI hijau run 48987566340 (commit 807ced2),
+  release v0.1.0 terbit. APK 38.754.582 byte, sha256
+  `e8fd80087e3c1a9ff0bd158285d68871fa5dd3b3ae6c66a70cf0cdd080b92838`.
+  Terverifikasi dari APK: package com.arbdevai.devmcp v0.1.0 vc1,
+  minSdk 29 targetSdk 34, native-code arm64-v8a saja,
+  libcloudflared.so 37.846.263 byte sha256 sama persis binary resmi
+  terpin, extractNativeLibs=true, FGS specialUse + subtype property,
+  tanda tangan v3 (v1/v2 dilewati AGP karena minSdk 29), cert SHA-256
+  `48d69c3bb6f2f4aa540cbf9c84ea914b44281c457df6f8ec4ef9cd04105de39a`.
 - cloudflared terpin: 2026.12.0 arm64,
   sha256 `113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373`
   (37.846.263 byte, ELF aarch64 statis). CI mengunduh + verifikasi hash
