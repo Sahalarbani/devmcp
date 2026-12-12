@@ -45,6 +45,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -92,6 +93,8 @@ import com.arbdevai.devmcp.core.LogKind
 import com.arbdevai.devmcp.core.ServerState
 import com.arbdevai.devmcp.core.Settings
 import com.arbdevai.devmcp.core.TunnelState
+import com.arbdevai.devmcp.core.UpdateManager
+import com.arbdevai.devmcp.core.UpdateState
 import com.arbdevai.devmcp.core.randomHex
 import kotlinx.coroutines.delay
 
@@ -161,6 +164,7 @@ private fun DevMcpScreen() {
     var autostart by remember { mutableStateOf(settings.autostart) }
     var autoStop by remember { mutableStateOf(settings.autoStopEnabled) }
     var autoStopMinutes by remember { mutableStateOf(settings.autoStopMinutes.toString()) }
+    var autoCheckUpdate by remember { mutableStateOf(settings.autoCheckUpdate) }
 
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -169,11 +173,15 @@ private fun DevMcpScreen() {
     // Izin akses semua file untuk folder kerja /sdcard/DevMCP; dibaca
     // ulang tiap UI resume (user baru balik dari pengaturan sistem).
     var storageGranted by remember { mutableStateOf(isStorageGranted()) }
+    // Izin install aplikasi untuk in-app update; sama, dibaca ulang
+    // tiap resume sesudah user balik dari pengaturan sistem.
+    var installGranted by remember { mutableStateOf(UpdateManager.canInstall(context)) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 storageGranted = isStorageGranted()
+                installGranted = UpdateManager.canInstall(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -257,6 +265,12 @@ private fun DevMcpScreen() {
                     Tab.LOG -> LogTab(logLines)
                     Tab.SETTINGS -> SettingsTab(
                         storageGranted = storageGranted,
+                        installGranted = installGranted,
+                        autoCheckUpdate = autoCheckUpdate,
+                        onAutoCheckUpdateChange = { value ->
+                            autoCheckUpdate = value
+                            settings.autoCheckUpdate = value
+                        },
                         workDirPath = status.workDirPath.ifEmpty { DevMcpService.WORK_DIR_PATH },
                         mcpToken = mcpToken,
                         onMcpTokenChange = { value ->
@@ -621,10 +635,13 @@ private fun coloredLogLine(line: String): AnnotatedString {
     }
 }
 
-/** Tab Pengaturan: token + perilaku (seksi pembaruan menyusul). */
+/** Tab Pengaturan: pembaruan aplikasi + token + perilaku (mockup). */
 @Composable
 private fun SettingsTab(
     storageGranted: Boolean,
+    installGranted: Boolean,
+    autoCheckUpdate: Boolean,
+    onAutoCheckUpdateChange: (Boolean) -> Unit,
     workDirPath: String,
     mcpToken: String,
     onMcpTokenChange: (String) -> Unit,
@@ -648,6 +665,13 @@ private fun SettingsTab(
         if (!storageGranted) {
             StoragePermissionCard(onGrantClick = { openStorageSettings(context) })
         }
+
+        SectionLabel("Pembaruan aplikasi")
+        UpdateCard(
+            installGranted = installGranted,
+            autoCheckUpdate = autoCheckUpdate,
+            onAutoCheckUpdateChange = onAutoCheckUpdateChange,
+        )
 
         SectionLabel("Token")
         CardBox {
@@ -742,6 +766,194 @@ private fun SettingsTab(
         Spacer(Modifier.height(8.dp))
     }
 }
+
+/**
+ * Seksi pembaruan aplikasi: versi terpasang, status, tombol
+ * kontekstual (cek / download & install / install), progress
+ * download, dan toggle cek otomatis saat Start.
+ */
+@Composable
+private fun UpdateCard(
+    installGranted: Boolean,
+    autoCheckUpdate: Boolean,
+    onAutoCheckUpdateChange: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    val updateState by UpdateManager.state.collectAsStateWithLifecycle()
+    val (statusText, statusColor) = when (val state = updateState) {
+        UpdateState.Idle -> "Belum dicek" to TextMuted
+        UpdateState.Checking -> "Mengecek..." to TextMuted
+        is UpdateState.UpToDate -> "Sudah versi terbaru" to Lime
+        is UpdateState.Available -> "Ada pembaruan v${state.version}" to Lime
+        is UpdateState.Downloading -> "Mengunduh v${state.version}" to TextMain
+        is UpdateState.ReadyToInstall -> "Siap diinstall v${state.version}" to Lime
+        is UpdateState.Error -> "Gagal" to ErrorRed
+    }
+    CardBox {
+        StatusRow("Versi terpasang", "v${BuildConfig.VERSION_NAME}")
+        StatusRow("Status", statusText, statusColor)
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when (val state = updateState) {
+                UpdateState.Idle, is UpdateState.UpToDate -> {
+                    UpdateOutlinedButton("Cek pembaruan") {
+                        UpdateManager.check(silent = false)
+                    }
+                }
+                UpdateState.Checking -> {
+                    UpdateOutlinedButton("Mengecek...", enabled = false) {}
+                }
+                is UpdateState.Available -> {
+                    Button(
+                        onClick = { UpdateManager.downloadAndInstall(context) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Lime,
+                            contentColor = Color.Black,
+                        ),
+                    ) {
+                        Text(
+                            "Download & install v${state.version}",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Text(
+                        "Ukuran ${formatMb(state.sizeBytes)} · APK lama " +
+                            "dibersihkan otomatis, tidak numpuk di Download",
+                        color = Color(0xFF888888),
+                        fontSize = 12.sp,
+                    )
+                }
+                is UpdateState.Downloading -> {
+                    val fraction = if (state.totalBytes > 0) {
+                        (state.downloadedBytes.toFloat() / state.totalBytes)
+                            .coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp),
+                        color = Lime,
+                        trackColor = Border,
+                    )
+                    Text(
+                        "Mengunduh ${formatMb(state.downloadedBytes)} / " +
+                            "${formatMb(state.totalBytes)} · APK lama " +
+                            "dibersihkan otomatis",
+                        color = Color(0xFF888888),
+                        fontSize = 12.sp,
+                    )
+                }
+                is UpdateState.ReadyToInstall -> {
+                    if (installGranted) {
+                        Button(
+                            onClick = { UpdateManager.install(context) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Lime,
+                                contentColor = Color.Black,
+                            ),
+                        ) {
+                            Text(
+                                "Install v${state.version}",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    } else {
+                        Text(
+                            "Pembaruan v${state.version} sudah terunduh, " +
+                                "tapi DevMCP belum diizinkan menginstall " +
+                                "aplikasi. Beri izinnya sekali, sesudah itu " +
+                                "update berikutnya tinggal tekan tombol.",
+                            color = TextMuted,
+                            fontSize = 12.sp,
+                        )
+                        UpdateOutlinedButton("Beri izin install aplikasi") {
+                            openInstallSettings(context)
+                        }
+                    }
+                }
+                is UpdateState.Error -> {
+                    Text(state.message, color = ErrorRed, fontSize = 12.sp)
+                    UpdateOutlinedButton("Cek lagi") {
+                        UpdateManager.check(silent = false)
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = DividerColor)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Cek pembaruan otomatis saat Start",
+                color = TextMain,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f),
+            )
+            DevMcpSwitch(autoCheckUpdate, onAutoCheckUpdateChange)
+        }
+    }
+}
+
+@Composable
+private fun UpdateOutlinedButton(
+    text: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = Lime),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Lime),
+    ) {
+        Text(text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** Buka pengaturan sistem izin install aplikasi untuk DevMCP. */
+private fun openInstallSettings(context: Context) {
+    try {
+        context.startActivity(
+            Intent(
+                AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}"),
+            )
+        )
+    } catch (e: Exception) {
+        ServerState.log("gagal membuka setting izin install: ${e.message}")
+        Toast.makeText(
+            context,
+            "Tidak bisa membuka pengaturan izin install",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+}
+
+/** Format MB gaya Indonesia: 38,9 MB. */
+private fun formatMb(bytes: Long): String =
+    "%.1f MB".format(bytes / 1_000_000.0).replace('.', ',')
 
 @Composable
 private fun DevMcpSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {

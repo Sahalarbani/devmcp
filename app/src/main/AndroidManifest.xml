@@ -12,6 +12,8 @@
     <!-- Folder kerja /sdcard/DevMCP: hasil kerja agen bisa dibuka user
          dari file manager. Tanpa izin ini app fallback ke filesDir. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- In-app update: install APK rilis baru dari folder update app. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
@@ -41,6 +43,17 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Server MCP lokal untuk kontrol perangkat oleh asisten AI lewat Cloudflare Tunnel" />
         </service>
+
+        <!-- FileProvider untuk install APK hasil in-app update. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <receiver
             android:name=".BootReceiver"

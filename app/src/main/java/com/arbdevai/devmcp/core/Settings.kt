@@ -46,6 +46,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean(KEY_STORAGE_ASKED, false)
         set(value) = prefs.edit().putBoolean(KEY_STORAGE_ASKED, value).apply()
 
+    /** Cek pembaruan otomatis saat Start (diam-diam, tanpa auto-download). */
+    var autoCheckUpdate: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_CHECK_UPDATE, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATE, value).apply()
+
     companion object {
         const val PORT = 8000
         private const val KEY_MCP_TOKEN = "mcp_token"
@@ -55,5 +60,6 @@ class Settings(context: Context) {
         private const val KEY_AUTO_STOP_MINUTES = "auto_stop_minutes"
         private const val KEY_BATTERY_ASKED = "battery_asked"
         private const val KEY_STORAGE_ASKED = "storage_asked"
+        private const val KEY_AUTO_CHECK_UPDATE = "auto_check_update"
     }
 }

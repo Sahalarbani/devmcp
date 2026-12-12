@@ -2,6 +2,42 @@
 
 ## Status
 
+- v0.3.0 (vc9): redesain UI 3 tab + log berwarna + in-app update
+  (mockup disetujui user 2026-12-12). Tab bawah Server/Log/
+  Pengaturan, ikon vektor garis sendiri (ic_tab_*). Tab Server:
+  kartu status saja (nilai tunnel tersambung lime, error merah) +
+  Start/Stop besar. Tab Log layar penuh berwarna per baris
+  (core/LogClassifier.kt): merah #FF5C5C error/gagal/ditolak/tidak
+  valid/ERR cloudflared/exit non-nol, kuning #FFC94D
+  WRN/warning/restart/percobaan/peringatan, lime #C6F135
+  tersambung/jalan di/Registered/diterima/siap/berhasil/pembaruan
+  tersedia (dinegasikan tidak/belum bukan sukses), biru #7DD3FC
+  baris diawali $, abu #777 info cloudflared lain, timestamp abu
+  gelap; klasifikasi dari teks saat digambar jadi baris lama ikut
+  berwarna. Chip filter Semua/Error (error+warning)/Tunnel
+  (mengandung tunnel/cloudflared); Salin log menyalin yang tampil;
+  Bersihkan mengosongkan buffer tampilan (ServerState.clearLog).
+  Tab Pengaturan tiga seksi: Pembaruan aplikasi, Token (fungsi lama
+  utuh), Perilaku (autostart, auto-stop, folder kerja); kartu izin
+  akses semua file pindah ke sini. In-app update
+  (core/UpdateManager.kt): GET releases/latest Sahalarbani/devmcp
+  tanpa auth, banding SemVer numerik, asset DevMCP-vX.Y.Z.apk,
+  download streaming + progress ke updates/ di folder kerja (fallback
+  cacheDir/updates), verifikasi ukuran + SHA-256 bila digest ada +
+  package/versionCode via getPackageArchiveInfo, install via
+  FileProvider (REQUEST_INSTALL_PACKAGES; belum ada izin -> penjelasan
+  + tombol ke pengaturan, file tetap siap). File update lama milik
+  app dibersihkan sebelum download baru dan sesudah install terpicu
+  (file yang sedang diinstall tidak dihapus); /sdcard/Download tidak
+  pernah disentuh. Toggle cek otomatis saat Start default ON
+  (Settings.autoCheckUpdate): cek diam-diam di service sesudah server
+  jalan, tanpa auto-download, hanya baris log bila ada pembaruan.
+  Dua commit: Bagian 1 tab+log CI hijau run 49000573396 (c78090d),
+  Bagian 2 pengaturan+update = commit Release v0.3.0. Mesin tidak
+  berubah: server, tunnel, 18 tool, folder kerja, redaksi secret.
+  Belum terbukti di HP: pindah tab, warna log live, cek update,
+  alur install dari dalam app. v0.3.0 install manual terakhir bila
+  in-app update terbukti di rilis berikutnya.
 - v0.2.5 (vc8): folder kerja lokal /sdcard/DevMCP (permintaan user:
   folder khusus hasil kerja agen, gampang dibuka dari file manager).
   Saat Start service menentukan folder kerja: bila izin akses semua
@@ -139,8 +175,12 @@
 
 ## Belum terbukti (butuh tes HP user)
 
+- v0.3.0: pindah tab, warna log live + filter, cek pembaruan
+  menemukan versi terbaru, download + install dari dalam app
+  (termasuk alur izin install pertama kali).
 - Folder kerja /sdcard/DevMCP v0.2.5 (izin akses semua file, tombol
-  Buka folder, fallback filesDir bila izin ditolak).
+  Buka folder, fallback filesDir bila izin ditolak) — sebagian
+  terbukti live 2026-12-12 malam (folder + ui_dump jalan).
 - Tool selain 13 yang terverifikasi live (termasuk ui_dump sesudah
   fix v0.2.4).
 - Autostart boot, auto-stop, notifikasi Stop.

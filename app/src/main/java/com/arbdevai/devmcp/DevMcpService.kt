@@ -26,6 +26,7 @@ import com.arbdevai.devmcp.core.Settings
 import com.arbdevai.devmcp.core.Tools
 import com.arbdevai.devmcp.core.TunnelManager
 import com.arbdevai.devmcp.core.TunnelState
+import com.arbdevai.devmcp.core.UpdateManager
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -150,6 +151,12 @@ class DevMcpService : Service() {
                 }
                 scheduleAutoStop()
                 updateNotification()
+                // Cek pembaruan diam-diam (tanpa auto-download) bila
+                // setting menyala; hasil hanya baris log + status di
+                // tab Pengaturan, tidak mengganggu server/tunnel.
+                if (settings.autoCheckUpdate) {
+                    UpdateManager.check(silent = true)
+                }
             } catch (e: Exception) {
                 failStart("Gagal Start: ${e.message}")
             } finally {
