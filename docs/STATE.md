@@ -2,6 +2,46 @@
 
 ## Status
 
+- v0.3.3 (vc12): paket "tool kerja lanjutan" (roadmap user;
+  v0.3.2 live, read-only terbukti). Empat tool baru, total 24 tool.
+  clipboard (get/set): Android 10+ membatasi akses clipboard dari
+  background (hanya app fokus/IME default, kecuali appop
+  READ_CLIPBOARD/WRITE_CLIPBOARD allow). Jalur: ClipboardManager ->
+  bila kosong/gagal set appop allow via root (appops set) -> ulangi
+  sekali -> bila tetap tidak terbaca, bedakan clipboard kosong vs
+  akses dibatasi lewat mode appop + keberadaan primary clip di
+  dumpsys clipboard (isi tidak diparse dari dumpsys), error
+  Indonesia jelas bila dibatasi, bukan kosong palsu. Set
+  diverifikasi baca balik (verified true/false; isi tidak berubah
+  = error jelas). Tanpa activity transparan. Isi clipboard tidak
+  pernah masuk log, hanya action + panjang teks. Keterbatasan:
+  apakah appop allow benar-benar membuka akses dari background
+  tergantung ROM/Android; Android 12+ bisa menampilkan toast
+  "pasted from clipboard" saat get berhasil. network (info):
+  tipe koneksi wifi/seluler/ethernet/vpn/tidak ada, SSID, IP lokal,
+  gateway, DNS, sinyal dBm, link speed Mbps, interface; field tak
+  tersedia = null. SSID/sinyal/link speed jalur utama root
+  `dumpsys wifi` baris mWifiInfo (SSID dari API butuh izin lokasi,
+  hasil "<unknown ssid>"), fallback WifiManager.connectionInfo;
+  izin ACCESS_WIFI_STATE ditambah. process (top, limit default 15
+  maks 100): dua snapshot /proc selang 1 detik dalam satu perintah
+  root, parse stat sesudah ')' terakhir (comm bisa mengandung
+  spasi), nama dari cmdline token pertama fallback comm, urut RSS
+  terbesar; rss_mb dari halaman RSS x PAGESIZE, cpu_percent gaya
+  top (100% = satu core penuh). archive (zip/unzip/hash): path
+  relatif folder kerja (absolut juga diterima seperti tool file
+  lain); zip file/folder dest default <nama>.zip di sampingnya,
+  entri folder berawalan nama folder; unzip dest default folder
+  bernama sama, zip slip ditolak (canonical path harus di dalam
+  folder tujuan); hash SHA-256 hex. Batas 20000 entri + total 2 GB
+  (input zip / hasil ekstrak), error jelas file tidak ada/format
+  salah. Gerbang keamanan: clipboard set + archive zip/unzip =
+  pengubah keadaan (ditolak read-only); clipboard get, network,
+  process, archive hash = baca (boleh saat read-only). Dua commit:
+  Bagian 1 clipboard+network, Bagian 2 process+archive = commit
+  Release v0.3.3. Belum terbukti di HP: keempat tool live
+  (termasuk apakah appop clipboard membuka akses background di
+  LineageOS 21 user).
 - v0.3.2 (vc11): paket "kendali + keandalan" (roadmap disetujui
   user 2026-12-13; v0.3.1 live + in-app update terbukti jalan).
   Seksi baru Keamanan di tab Pengaturan, semua persisten + berlaku

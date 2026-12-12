@@ -12,12 +12,17 @@ import android.net.wifi.WifiManager
 import android.util.Base64
 import android.util.Xml
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.io.StringReader
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -319,6 +324,31 @@ class Tools(
                 required = listOf("action"),
             ),
             handler = ::toolNetwork,
+        ),
+        ToolDef(
+            name = "process",
+            description = "Proses terberat di HP (read-only, via /proc root). action 'top': urut RAM (RSS) terbesar, limit default 15 maks 100. Tiap baris: pid, name (package/proses), rss_mb, cpu_percent (100% = satu core penuh, diukur dua snapshot selang 1 detik).",
+            inputSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "\"top\""),
+                    "limit" to prop("integer", "Maks baris, default 15, maks 100"),
+                ),
+                required = listOf("action"),
+            ),
+            handler = ::toolProcess,
+        ),
+        ToolDef(
+            name = "archive",
+            description = "Arsip file di folder kerja. action 'zip': kompres file/folder (path relatif folder kerja, dest opsional default <nama>.zip di sampingnya). action 'unzip': ekstrak zip (dest opsional default folder bernama sama); entri yang keluar dari folder tujuan ditolak (zip slip). action 'hash': SHA-256 file (read-only).",
+            inputSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "\"zip\", \"unzip\" atau \"hash\""),
+                    "path" to prop("string", "Path file/folder (relatif folder kerja atau absolut)"),
+                    "dest" to prop("string", "zip/unzip: path tujuan opsional"),
+                ),
+                required = listOf("action", "path"),
+            ),
+            handler = ::toolArchive,
         ),
     )
 
@@ -1510,6 +1540,7 @@ class Tools(
         throw ToolException("action harus 'get' atau 'set'")
     }
 
+    @Suppress("DEPRECATION") // WifiInfo: SSID/sinyal/link speed fallback
     private fun toolNetwork(args: JSONObject): JSONObject {
         val action = args.optString("action", "")
         if (action != "info") throw ToolException("action harus 'info'")
@@ -1555,7 +1586,6 @@ class Tools(
             linkSpeedMbps = Regex("Link speed:\\s*(\\d+)\\s*Mbps")
                 .find(line)?.groupValues?.get(1)?.toIntOrNull()
             if (signalDbm == null || linkSpeedMbps == null || ssid == null) {
-                @Suppress("DEPRECATION")
                 val info = (context.applicationContext
                     .getSystemService(Context.WIFI_SERVICE) as WifiManager)
                     .connectionInfo
@@ -1565,7 +1595,6 @@ class Tools(
                         linkSpeedMbps = info.linkSpeed
                     }
                     if (ssid == null) {
-                        @Suppress("DEPRECATION")
                         ssid = info.ssid?.trim('"')
                             ?.takeIf { it.isNotEmpty() && it != "<unknown ssid>" }
                     }
@@ -1586,6 +1615,323 @@ class Tools(
             .put("signal_dbm", signalDbm ?: JSONObject.NULL)
             .put("link_speed_mbps", linkSpeedMbps ?: JSONObject.NULL)
             .put("interface", linkProps?.interfaceName ?: JSONObject.NULL)
+    }
+
+    // ------------------------------------------------------------------
+    // Tool v0.3.3 Bagian 2: process, archive.
+    // ------------------------------------------------------------------
+
+    private class ProcSample(
+        val pid: Int,
+        val name: String,
+        val rssPages: Long,
+        val cpuJiffies: Long,
+    )
+
+    /**
+     * Dua snapshot /proc selang 1 detik dalam satu perintah root,
+     * diparse di Kotlin (comm di stat bisa mengandung spasi/kurung,
+     * jadi field dibaca sesudah ')' terakhir). Nama dari cmdline
+     * token pertama, fallback comm. CPU% gaya top: 100% = satu core
+     * penuh (delta proses / delta total semua core * jumlah core).
+     */
+    private fun toolProcess(args: JSONObject): JSONObject {
+        val action = args.optString("action", "")
+        if (action != "top") throw ToolException("action harus 'top'")
+        val limit = if (args.has("limit") && !args.isNull("limit")) {
+            intArgStrict(args, "limit")
+        } else {
+            15
+        }
+        if (limit < 1 || limit > 100) throw ToolException("limit harus 1..100")
+        val snap = "for d in /proc/[0-9]*; do echo \"PID \${d#/proc/}\"; " +
+            "cat \$d/stat 2>/dev/null; " +
+            "tr '\\0' ' ' < \$d/cmdline 2>/dev/null; echo; done"
+        val cmd = "echo PAGESIZE \$(getconf PAGESIZE 2>/dev/null || echo 4096); " +
+            "echo CORES \$(nproc 2>/dev/null || echo 1); " +
+            "echo SNAP1; grep '^cpu ' /proc/stat; $snap; " +
+            "sleep 1; echo SNAP2; grep '^cpu ' /proc/stat; $snap"
+        val result = RootExec.run(cmd, timeoutSec = 30)
+        if (result.exitCode != 0) {
+            throw ToolException(
+                "baca /proc gagal (exit ${result.exitCode}): ${result.stderr.trim()}"
+            )
+        }
+        var pageSize = 4096L
+        var cores = 1
+        var section = 0
+        var total1 = 0L
+        var total2 = 0L
+        val first = HashMap<Int, ProcSample>()
+        val second = HashMap<Int, ProcSample>()
+        var pendingPid: Int? = null
+        var pendingStat: String? = null
+        fun flush(cmdline: String) {
+            val pid = pendingPid ?: return
+            val stat = pendingStat ?: return
+            val sample = parseProcStat(pid, stat, cmdline) ?: return
+            if (section == 1) first[pid] = sample else if (section == 2) {
+                second[pid] = sample
+            }
+        }
+        for (rawLine in result.stdout.lineSequence()) {
+            val line = rawLine.trim()
+            when {
+                line.startsWith("PAGESIZE ") ->
+                    pageSize = line.removePrefix("PAGESIZE ").toLongOrNull() ?: 4096L
+                line.startsWith("CORES ") ->
+                    cores = line.removePrefix("CORES ").toIntOrNull() ?: 1
+                line == "SNAP1" -> section = 1
+                line == "SNAP2" -> section = 2
+                line.startsWith("cpu ") -> {
+                    val total = line.split(Regex("\\s+")).drop(1)
+                        .sumOf { it.toLongOrNull() ?: 0L }
+                    if (section == 1) total1 = total else total2 = total
+                }
+                line.startsWith("PID ") -> {
+                    pendingPid = line.removePrefix("PID ").toIntOrNull()
+                    pendingStat = null
+                }
+                pendingPid != null && pendingStat == null && line.isNotEmpty() ->
+                    pendingStat = line
+                pendingPid != null && pendingStat != null -> {
+                    flush(line)
+                    pendingPid = null
+                    pendingStat = null
+                }
+            }
+        }
+        val deltaTotal = (total2 - total1).coerceAtLeast(1)
+        val rows = second.values.sortedByDescending { it.rssPages }.take(limit)
+        val processes = JSONArray()
+        for (proc in rows) {
+            val before = first[proc.pid]
+            val cpuPercent = if (before != null) {
+                val delta = (proc.cpuJiffies - before.cpuJiffies).coerceAtLeast(0)
+                Math.round(delta * 100.0 * cores / deltaTotal * 10) / 10.0
+            } else {
+                0.0
+            }
+            processes.put(
+                JSONObject()
+                    .put("pid", proc.pid)
+                    .put("name", proc.name)
+                    .put(
+                        "rss_mb",
+                        Math.round(proc.rssPages * pageSize / 1048576.0 * 10) / 10.0,
+                    )
+                    .put("cpu_percent", cpuPercent)
+            )
+        }
+        commandLog.logNote(
+            "process top -> ${processes.length()} dari ${second.size} proses"
+        )
+        return JSONObject()
+            .put("count", processes.length())
+            .put("total_processes", second.size)
+            .put("cores", cores)
+            .put("processes", processes)
+    }
+
+    /** Parse satu baris /proc/<pid>/stat + cmdline jadi ProcSample. */
+    private fun parseProcStat(pid: Int, stat: String, cmdline: String): ProcSample? {
+        val close = stat.lastIndexOf(')')
+        val open = stat.indexOf('(')
+        if (close < 0 || open < 0 || close <= open) return null
+        val comm = stat.substring(open + 1, close)
+        // Field sesudah comm: rest[0]=state(3), utime(14)=rest[11],
+        // stime(15)=rest[12], rss(24)=rest[21] dalam satuan halaman.
+        val rest = stat.substring(close + 1).trim().split(Regex("\\s+"))
+        if (rest.size < 22) return null
+        val utime = rest[11].toLongOrNull() ?: return null
+        val stime = rest[12].toLongOrNull() ?: return null
+        val rssPages = (rest[21].toLongOrNull() ?: 0L).coerceAtLeast(0)
+        val cmdName = cmdline.trim().split(Regex("\\s+")).firstOrNull()
+            ?.takeIf { it.isNotEmpty() }
+        return ProcSample(
+            pid = pid,
+            name = cmdName ?: comm,
+            rssPages = rssPages,
+            cpuJiffies = utime + stime,
+        )
+    }
+
+    private fun toolArchive(args: JSONObject): JSONObject {
+        val action = args.optString("action", "")
+        val pathArg = args.optString("path", "")
+        if (pathArg.isEmpty()) throw ToolException("path kosong")
+        val source = resolve(pathArg)
+        return when (action) {
+            "zip" -> archiveZip(source, args.optString("dest", ""))
+            "unzip" -> archiveUnzip(source, args.optString("dest", ""))
+            "hash" -> archiveHash(source)
+            else -> throw ToolException("action harus 'zip', 'unzip', atau 'hash'")
+        }
+    }
+
+    private fun archiveZip(source: File, destArg: String): JSONObject {
+        if (!source.exists()) {
+            throw ToolException("path tidak ada: ${source.absolutePath}")
+        }
+        val dest = if (destArg.isNotEmpty()) {
+            resolve(destArg)
+        } else {
+            File(source.parentFile ?: baseDir, source.name + ".zip")
+        }
+        // Kumpulkan file dulu supaya batas dicek sebelum menulis apa pun.
+        val files = mutableListOf<Pair<File, String>>()
+        var totalBytes = 0L
+        if (source.isFile) {
+            files += source to source.name
+            totalBytes = source.length()
+        } else if (source.isDirectory) {
+            val rootName = source.name
+            source.walkTopDown().forEach { file ->
+                if (file.isFile && file.absolutePath != dest.absolutePath) {
+                    val rel = file.relativeTo(source).path
+                    files += file to "$rootName/$rel"
+                    totalBytes += file.length()
+                }
+            }
+        } else {
+            throw ToolException("path bukan file/folder: ${source.absolutePath}")
+        }
+        if (files.isEmpty()) {
+            throw ToolException("tidak ada file untuk di-zip di ${source.absolutePath}")
+        }
+        if (files.size > ARCHIVE_MAX_ENTRIES) {
+            throw ToolException(
+                "terlalu banyak file (${files.size}, maks $ARCHIVE_MAX_ENTRIES)"
+            )
+        }
+        if (totalBytes > ARCHIVE_MAX_BYTES) {
+            throw ToolException(
+                "total ukuran terlalu besar ($totalBytes byte, maks $ARCHIVE_MAX_BYTES)"
+            )
+        }
+        dest.parentFile?.mkdirs()
+        val buffer = ByteArray(64 * 1024)
+        ZipOutputStream(FileOutputStream(dest).buffered()).use { zip ->
+            for ((file, entryName) in files) {
+                zip.putNextEntry(ZipEntry(entryName))
+                FileInputStream(file).use { input ->
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        zip.write(buffer, 0, n)
+                    }
+                }
+                zip.closeEntry()
+            }
+        }
+        val size = dest.length()
+        commandLog.logNote(
+            "archive zip ${source.absolutePath} -> ${dest.absolutePath} " +
+                "(${files.size} entri, $size byte)"
+        )
+        return JSONObject()
+            .put("path", dest.absolutePath)
+            .put("size", size)
+            .put("entries", files.size)
+            .put("source_bytes", totalBytes)
+    }
+
+    private fun archiveUnzip(source: File, destArg: String): JSONObject {
+        if (!source.isFile) {
+            throw ToolException("file zip tidak ada: ${source.absolutePath}")
+        }
+        val magic = source.inputStream().use { it.readNBytesCompat(4) }
+        if (!magic.contentEquals(ZIP_MAGIC)) {
+            throw ToolException("file bukan zip valid (magic ZIP tidak cocok)")
+        }
+        val dest = if (destArg.isNotEmpty()) {
+            resolve(destArg)
+        } else {
+            val base = source.name.removeSuffix(".zip").removeSuffix(".ZIP")
+                .ifEmpty { "hasil-unzip" }
+            File(source.parentFile ?: baseDir, base)
+        }
+        dest.mkdirs()
+        val destCanonical = dest.canonicalPath
+        var entries = 0
+        var totalBytes = 0L
+        val buffer = ByteArray(64 * 1024)
+        try {
+            ZipInputStream(FileInputStream(source).buffered()).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    entries++
+                    if (entries > ARCHIVE_MAX_ENTRIES) {
+                        throw ToolException(
+                            "terlalu banyak entri zip (maks $ARCHIVE_MAX_ENTRIES)"
+                        )
+                    }
+                    // Zip slip: entri tidak boleh keluar folder tujuan.
+                    val outFile = File(dest, entry.name)
+                    if (!outFile.canonicalPath.startsWith(destCanonical + File.separator) &&
+                        outFile.canonicalPath != destCanonical
+                    ) {
+                        throw ToolException(
+                            "entri zip ditolak (keluar dari folder tujuan): ${entry.name}"
+                        )
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { out ->
+                            while (true) {
+                                val n = zip.read(buffer)
+                                if (n < 0) break
+                                totalBytes += n
+                                if (totalBytes > ARCHIVE_MAX_BYTES) {
+                                    throw ToolException(
+                                        "hasil ekstrak terlalu besar " +
+                                            "(maks $ARCHIVE_MAX_BYTES byte)"
+                                    )
+                                }
+                                out.write(buffer, 0, n)
+                            }
+                        }
+                    }
+                    zip.closeEntry()
+                }
+            }
+        } catch (e: java.util.zip.ZipException) {
+            throw ToolException("zip rusak/format salah: ${e.message}")
+        }
+        if (entries == 0) {
+            throw ToolException("zip tidak berisi entri apa pun")
+        }
+        commandLog.logNote(
+            "archive unzip ${source.absolutePath} -> ${dest.absolutePath} " +
+                "($entries entri, $totalBytes byte)"
+        )
+        return JSONObject()
+            .put("path", dest.absolutePath)
+            .put("entries", entries)
+            .put("size", totalBytes)
+    }
+
+    private fun archiveHash(source: File): JSONObject {
+        if (!source.isFile) {
+            throw ToolException("file tidak ada: ${source.absolutePath}")
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        FileInputStream(source).use { input ->
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        val hex = digest.digest().joinToString("") { "%02x".format(it) }
+        commandLog.logNote("archive hash ${source.absolutePath} -> sha256")
+        return JSONObject()
+            .put("path", source.absolutePath)
+            .put("size", source.length())
+            .put("sha256", hex)
     }
 
     /** Jalankan binary /system/bin lewat root shell, argumen di-quote satu-satu. */
@@ -1719,6 +2065,8 @@ class Tools(
         private const val MAX_OUTPUT = 20000
         private const val MAX_FILE = 50000
         private const val CHUNK_MAX = 32768
+        private const val ARCHIVE_MAX_ENTRIES = 20000
+        private const val ARCHIVE_MAX_BYTES = 2_000_000_000L
         private val PNG_MAGIC = byteArrayOf(
             0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
         )
