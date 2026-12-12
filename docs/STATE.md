@@ -2,6 +2,27 @@
 
 ## Status
 
+- v0.2.2 (vc5): fix bug tunnel dari log HP user 2026-12-12 23:08 WIB
+  + keamanan token. Akar bug: `--loglevel` ditaruh sesudah `run`
+  padahal itu TUNNEL COMMAND OPTION (wajib sebelum `run`) ->
+  "Incorrect Usage: flag provided but not defined: -loglevel", help
+  tercetak, proses berhenti exit 0. `--loglevel` baru ditambah di
+  v0.1.1; v0.1.0 belum memakainya (exit 255 waktu itu kegagalan lain,
+  stderr terfilter). Fix: `cloudflared tunnel --no-autoupdate
+  --loglevel info run --token-file <filesDir/tunnel-token>`.
+  Keamanan: token tidak lagi lewat env TUNNEL_TOKEN — help
+  cloudflared mencetak nilai default --token dari env itu sehingga
+  token tunnel user bocor ke log app di v0.2.1. Sekarang token
+  ditulis ke file privat filesDir chmod 600 + `--token-file`, env
+  TUNNEL_TOKEN di-unset, dan semua baris log app + commands.log
+  melewati SecretRedactor (nilai token MCP/tunnel terkonfigurasi dan
+  pola JWT eyJ... panjang diganti ***). Fix lama yang terbukti jalan
+  di HP dipertahankan: bundel CA + SSL_CERT_FILE, HOME=filesDir,
+  resolv.conf bind-mount direktori /etc (sukses di HP), trim token,
+  --version ter-log, semua output cloudflared ke log (dengan
+  redaksi). Tunnel tersambung belum terbukti, butuh tes HP user.
+  CATATAN: token tunnel lama sudah terlanjur terlihat di log/chat;
+  user disarankan rotate token tunnel di dashboard Cloudflare.
 - v0.2.1 (vc4): tambah tombol "Salin log" di samping label Log —
   menyalin seluruh buffer log app ke clipboard + toast "Log disalin"
   (permintaan user 2026-12-12, biar gampang kirim log tanpa

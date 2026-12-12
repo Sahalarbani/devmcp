@@ -38,16 +38,19 @@ class CommandLog(private val baseDir: File) {
     }
 
     fun logCommand(command: String, stdout: String, stderr: String, exitCode: Int) {
+        // Redaksi secret sebelum disimpan ke commands.log (file ini
+        // didorong ke tab Terminal space Kesehatan).
+        val safeCommand = SecretRedactor.redact(command)
         synchronized(lock) {
             try {
                 logFile.parentFile?.mkdirs()
                 val ts = synchronized(timeFormat) { timeFormat.format(Date()) }
-                var out = stdout + stderr
+                var out = SecretRedactor.redact(stdout + stderr)
                 if (out.length > 2000) {
                     out = out.substring(0, 2000) + "\n...[dipotong, total ${out.length} karakter]"
                 }
                 val sb = StringBuilder()
-                sb.append("[").append(ts).append("] $ ").append(command).append("\n")
+                sb.append("[").append(ts).append("] $ ").append(safeCommand).append("\n")
                 sb.append(out)
                 if (out.isNotEmpty() && !out.endsWith("\n")) sb.append("\n")
                 sb.append("[exit ").append(exitCode).append("]\n---\n")
@@ -56,19 +59,20 @@ class CommandLog(private val baseDir: File) {
                 // Gagal nulis log tidak boleh menggagalkan perintah itu sendiri.
             }
         }
-        ServerState.log("$ $command  [exit $exitCode]")
+        ServerState.log("$ $safeCommand  [exit $exitCode]")
     }
 
     fun logNote(line: String) {
+        val safeLine = SecretRedactor.redact(line)
         synchronized(lock) {
             try {
                 logFile.parentFile?.mkdirs()
                 val ts = synchronized(timeFormat) { timeFormat.format(Date()) }
-                logFile.appendText("[$ts] $line\n")
+                logFile.appendText("[$ts] $safeLine\n")
             } catch (e: Exception) {
                 // abaikan, sama seperti server lama
             }
         }
-        ServerState.log(line.lineSequence().firstOrNull() ?: line)
+        ServerState.log(safeLine.lineSequence().firstOrNull() ?: safeLine)
     }
 }

@@ -1,6 +1,7 @@
 package com.arbdevai.devmcp.core
 
 import android.content.Context
+import android.system.Os
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
@@ -28,10 +29,21 @@ import java.util.concurrent.atomic.AtomicInteger
  * atau bind-mount dari /data/local/tmp) di dalam sesi su yang sama
  * sebelum exec cloudflared.
  *
- * Token tunnel diteruskan lewat environment TUNNEL_TOKEN yang di-export
- * dari stdin sesi su, bukan argv, supaya tidak terlihat di daftar proses.
- * Env TUNNEL_TOKEN memang dibaca cloudflared untuk `tunnel run`
- * (terverifikasi dari string binary resmi terpin).
+ * Token tunnel ditulis ke file privat filesDir (chmod 600) dan
+ * diteruskan lewat --token-file, BUKAN environment TUNNEL_TOKEN dan
+ * bukan argv: help cloudflared mencetak nilai default --token yang
+ * berasal dari env TUNNEL_TOKEN, sehingga token bocor ke log app
+ * (terbukti di v0.2.1, log HP user 2026-12-12). Sebagai lapis kedua,
+ * semua baris log melewati SecretRedactor sebelum ditampilkan/disimpan.
+ *
+ * Posisi flag mengikuti help cloudflared 2026.12.0 (`cloudflared
+ * tunnel [tunnel command options] run [subcommand options]`):
+ * --no-autoupdate dan --loglevel adalah TUNNEL COMMAND OPTIONS, wajib
+ * sebelum `run`; --token-file adalah SUBCOMMAND OPTION, sesudah `run`.
+ * v0.1.1 salah menaruh --loglevel sesudah `run` sehingga cloudflared
+ * berhenti dengan "flag provided but not defined: -loglevel" (help
+ * tercetak, exit 0). v0.1.0 belum memakai --loglevel sama sekali;
+ * exit 255 waktu itu kegagalan lain yang stderr-nya terfilter.
  *
  * Semua baris stdout+stderr cloudflared diteruskan ke log app dengan
  * prefix "cloudflared:" — tidak ada lagi yang difilter. Status dibaca
@@ -55,6 +67,7 @@ class TunnelManager(private val context: Context) {
 
     fun start(tunnelToken: String) {
         token = tunnelToken.trim()
+        SecretRedactor.register(token)
         shouldRun.set(true)
         restartAttempts.set(0)
         prepared = false
@@ -104,16 +117,36 @@ class TunnelManager(private val context: Context) {
             copyCaBundle()
         }
         val caFile = File(context.filesDir, "cacert.pem")
-        // Script persiapan + exec cloudflared dikirim lewat stdin su,
-        // jadi token tidak pernah masuk argv.
+        val tokenFile = writeTokenFile()
+        if (tokenFile == null) {
+            ServerState.update {
+                it.copy(
+                    tunnelState = TunnelState.ERROR,
+                    lastError = "gagal menulis file token tunnel di penyimpanan app. " +
+                        "Coba Stop lalu Start lagi."
+                )
+            }
+            scheduleRestart()
+            return
+        }
+        // Script persiapan + exec cloudflared dikirim lewat stdin su.
+        // Token tidak lewat argv dan tidak lewat env TUNNEL_TOKEN
+        // (help cloudflared mencetak nilai default --token dari env
+        // itu ke log); token ada di file privat chmod 600 dan
+        // diteruskan lewat --token-file. Env TUNNEL_TOKEN di-unset
+        // supaya tidak ada sisa dari environment mana pun.
+        // Posisi flag: --no-autoupdate + --loglevel sebelum `run`
+        // (tunnel command options), --token-file sesudah `run`
+        // (subcommand option). Lihat KDoc kelas ini.
         val script = buildString {
             append("export HOME=").append(shellQuote(context.filesDir.absolutePath)).append('\n')
             append("export SSL_CERT_FILE=").append(shellQuote(caFile.absolutePath)).append('\n')
-            append("export TUNNEL_TOKEN=").append(shellQuote(token)).append('\n')
+            append("unset TUNNEL_TOKEN\n")
             append(RESOLV_SCRIPT)
             append("echo \"DEVMCP_CF_PID=\$\$\"\n")
             append("exec ").append(shellQuote(binary.absolutePath))
-            append(" tunnel --no-autoupdate run --loglevel info\n")
+            append(" tunnel --no-autoupdate --loglevel info run --token-file ")
+            append(shellQuote(tokenFile.absolutePath)).append('\n')
         }
         val proc = try {
             ProcessBuilder("su")
@@ -204,6 +237,31 @@ class TunnelManager(private val context: Context) {
             ServerState.log("cloudflared: bundel CA siap (${dest.length()} byte)")
         } catch (e: Exception) {
             ServerState.log("cloudflared: GAGAL salin bundel CA: ${e.message}")
+        }
+    }
+
+    /**
+     * Tulis token tunnel ke file privat filesDir (chmod 600) untuk
+     * --token-file. cloudflared jalan sebagai root via su, jadi tetap
+     * bisa membaca file milik app ini. Token tidak pernah di-log.
+     */
+    private fun writeTokenFile(): File? {
+        val file = File(context.filesDir, "tunnel-token")
+        return try {
+            file.writeText(token, Charsets.UTF_8)
+            try {
+                Os.chmod(file.absolutePath, 0b110_000_000) // 0600
+            } catch (e: Exception) {
+                file.setReadable(false, false)
+                file.setReadable(true, true)
+                file.setWritable(false, false)
+                file.setWritable(true, true)
+                file.setExecutable(false, false)
+            }
+            file
+        } catch (e: Exception) {
+            ServerState.log("tunnel GAGAL tulis file token: ${e.message}")
+            null
         }
     }
 

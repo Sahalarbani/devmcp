@@ -41,7 +41,8 @@ object ServerState {
 
     fun log(message: String) {
         val stamp = synchronized(timeFormat) { timeFormat.format(Date()) }
-        val line = "[$stamp] $message"
+        // Redaksi secret sebelum baris masuk buffer UI / tombol Salin log.
+        val line = "[$stamp] ${SecretRedactor.redact(message)}"
         _logLines.update { current ->
             val next = current + line
             if (next.size > MAX_LOG_LINES) next.subList(next.size - MAX_LOG_LINES, next.size)

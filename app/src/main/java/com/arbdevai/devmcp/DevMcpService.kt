@@ -19,6 +19,7 @@ import com.arbdevai.devmcp.core.JobManager
 import com.arbdevai.devmcp.core.McpHttpServer
 import com.arbdevai.devmcp.core.RootExec
 import com.arbdevai.devmcp.core.RootShell
+import com.arbdevai.devmcp.core.SecretRedactor
 import com.arbdevai.devmcp.core.ServerState
 import com.arbdevai.devmcp.core.Settings
 import com.arbdevai.devmcp.core.Tools
@@ -82,6 +83,10 @@ class DevMcpService : Service() {
         scope.launch {
             try {
                 val mcpToken = settings.mcpToken
+                // Daftarkan secret untuk redaksi log sebelum log apa pun
+                // ditulis: token tidak boleh muncul di log app maupun
+                // commands.log (lihat SecretRedactor).
+                SecretRedactor.register(mcpToken, settings.tunnelToken)
                 if (mcpToken.isEmpty()) {
                     failStart("Token MCP belum diisi. Isi token MCP di setting dulu, lalu Start lagi.")
                     return@launch
