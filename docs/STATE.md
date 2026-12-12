@@ -2,6 +2,32 @@
 
 ## Status
 
+- v0.3.1 (vc10): paket "kerja agen lebih cepat" (roadmap disetujui
+  user 2026-12-13). Tool baru ui_find (query, exact opsional: cari
+  node yang text/content-desc/resource-id mengandung query
+  case-insensitive, exact = sama persis case-sensitive; kandidat
+  ringkas text/resource-id/content-desc/class/clickable/
+  parent_clickable/bounds/center, maks 50, tidak ketemu = daftar
+  kosong + message) dan ui_tap (tepat satu dari text/resource_id/
+  content_desc, exact + index opsional; kandidat banyak tanpa index
+  = error berisi daftar kandidat, tidak ketemu = error jelas; tap
+  center node terpilih walau node tidak clickable, note menyebut
+  clickable/parent_clickable). Jalur dump/parse hierarchy dipakai
+  bersama ui_dump/ui_find/ui_tap (dumpHierarchyXml + parseUiNodes,
+  parent_clickable dari tumpukan kedalaman); format respons ui_dump
+  tidak berubah. Screencap kompres: parameter format png|jpeg
+  (default png), max_width (resize proporsional), quality 1..100
+  (default 70); default tanpa parameter = perilaku persis semula;
+  respons tambah format/width/height. App list/info: action list
+  (filter + limit default 100 maks 500; package/label/version_name/
+  apk_size base+split) dan info (label, version_name/code, apk_size,
+  first_install/last_update epoch+ISO, target/min SDK, system_app)
+  via PackageManager (izin QUERY_ALL_PACKAGES ditambah; Tools kini
+  menerima Context). Total 20 tool (health/status menyesuaikan
+  otomatis dari registry). Mesin lama tidak berubah. Rilis ini tes
+  pertama in-app update v0.3.0 -> v0.3.1. Belum terbukti di HP:
+  ui_find/ui_tap live, screencap jpeg/resize, app list/info,
+  in-app update.
 - v0.3.0 (vc9): redesain UI 3 tab + log berwarna + in-app update
   (mockup disetujui user 2026-12-12). Tab bawah Server/Log/
   Pengaturan, ikon vektor garis sendiri (ic_tab_*). Tab Server:

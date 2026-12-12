@@ -1,8 +1,13 @@
 package com.arbdevai.devmcp.core
 
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Xml
 import java.io.File
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.io.StringReader
 import java.text.SimpleDateFormat
@@ -24,6 +29,7 @@ import org.xmlpull.v1.XmlPullParser
  * app list/info.
  */
 class Tools(
+    private val context: Context,
     private val baseDir: File,
     private val rootShell: RootShell,
     private val jobManager: JobManager,
@@ -166,10 +172,13 @@ class Tools(
         ),
         ToolDef(
             name = "screencap",
-            description = "Capture the phone screen to a PNG file. Returns the path and size; download it with read_file_chunk.",
+            description = "Capture the phone screen to a file. Default PNG seperti semula; format jpeg dan/atau max_width untuk versi kompres yang jauh lebih kecil. Returns path, size, format, width, height; download it with read_file_chunk.",
             inputSchema = schema(
                 properties = mapOf(
-                    "path" to prop("string", "Destination path; default screencaps/screencap-<timestamp>-<rand>.png"),
+                    "path" to prop("string", "Destination path; default screencaps/screencap-<timestamp>-<rand>.<ext>"),
+                    "format" to prop("string", "\"png\" (default) atau \"jpeg\""),
+                    "max_width" to prop("integer", "Lebar maksimum px, resize proporsional bila layar lebih lebar"),
+                    "quality" to prop("integer", "Kualitas JPEG 1..100, default 70"),
                 ),
                 required = emptyList(),
             ),
@@ -235,11 +244,13 @@ class Tools(
         ),
         ToolDef(
             name = "app",
-            description = "App Android. action 'current' (read-only): app/package + activity yang sedang tampil, via dumpsys. action 'launch': buka app by package — resolve launcher activity lalu am start. Launch HANYA dengan izin eksplisit user; jangan launch diam-diam saat user sedang memakai HP.",
+            description = "App Android. action 'current' (read-only): app/package + activity yang sedang tampil. action 'list': daftar app terpasang (package, label, versionName, ukuran APK), opsional filter + limit. action 'info': detail satu package (versi, ukuran, install/update, target/min SDK). action 'launch': buka app by package. Launch HANYA dengan izin eksplisit user; jangan launch diam-diam saat user sedang memakai HP.",
             inputSchema = schema(
                 properties = mapOf(
-                    "action" to prop("string", "\"current\" atau \"launch\""),
-                    "package" to prop("string", "launch: nama package Android, mis. com.whatsapp"),
+                    "action" to prop("string", "\"current\", \"list\", \"info\" atau \"launch\""),
+                    "package" to prop("string", "launch/info: nama package Android, mis. com.whatsapp"),
+                    "filter" to prop("string", "list: saring package/label yang mengandung teks ini (case-insensitive)"),
+                    "limit" to prop("integer", "list: maks hasil, default 100, maks 500"),
                 ),
                 required = listOf("action"),
             ),
@@ -533,16 +544,47 @@ class Tools(
     // ------------------------------------------------------------------
 
     private fun toolScreencap(args: JSONObject): JSONObject {
+        val formatRaw = args.optString("format", "png").lowercase()
+        val format = when (formatRaw) {
+            "png" -> "png"
+            "jpeg", "jpg" -> "jpeg"
+            else -> throw ToolException("format harus 'png' atau 'jpeg'")
+        }
+        val maxWidth = if (args.has("max_width") && !args.isNull("max_width")) {
+            intArgStrict(args, "max_width")
+        } else {
+            null
+        }
+        if (maxWidth != null && (maxWidth < 100 || maxWidth > 10000)) {
+            throw ToolException("max_width harus 100..10000")
+        }
+        val quality = if (args.has("quality") && !args.isNull("quality")) {
+            intArgStrict(args, "quality")
+        } else {
+            70
+        }
+        if (quality < 1 || quality > 100) {
+            throw ToolException("quality harus 1..100")
+        }
+        val ext = if (format == "jpeg") "jpg" else "png"
         val dest = resolve(
             args.optString("path", "").ifEmpty {
-                "screencaps/screencap-${stamp()}-${randomHex(3)}.png"
+                "screencaps/screencap-${stamp()}-${randomHex(3)}.$ext"
             }
         )
         dest.parentFile?.mkdirs()
+        // Tanpa kompres/resize: perilaku persis seperti semula (PNG
+        // hasil screencap langsung jadi file tujuan).
+        val needConvert = format == "jpeg" || maxWidth != null
+        val captureDest = if (needConvert) {
+            File(dest.parentFile, ".mcp-cap-${randomHex(4)}.png")
+        } else {
+            dest
+        }
         val tmp = "/data/local/tmp/mcp-screencap-${randomHex(4)}.png"
         val cmd = "/system/bin/screencap -p ${shellQuote(tmp)}; ec=\$?; " +
-            "if [ \$ec -eq 0 ]; then cp ${shellQuote(tmp)} ${shellQuote(dest.absolutePath)} " +
-            "&& chmod 666 ${shellQuote(dest.absolutePath)}; ec=\$?; fi; " +
+            "if [ \$ec -eq 0 ]; then cp ${shellQuote(tmp)} ${shellQuote(captureDest.absolutePath)} " +
+            "&& chmod 666 ${shellQuote(captureDest.absolutePath)}; ec=\$?; fi; " +
             "rm -f ${shellQuote(tmp)}; exit \$ec"
         val result = RootExec.run(cmd, timeoutSec = 30)
         if (result.exitCode != 0) {
@@ -550,15 +592,58 @@ class Tools(
                 "screencap gagal (exit ${result.exitCode}): ${result.stderr.trim()}"
             )
         }
-        if (!dest.isFile) throw ToolException("screencap tidak menghasilkan file")
-        val magic = dest.inputStream().use { it.readNBytesCompat(8) }
+        if (!captureDest.isFile) throw ToolException("screencap tidak menghasilkan file")
+        val magic = captureDest.inputStream().use { it.readNBytesCompat(8) }
         if (!magic.contentEquals(PNG_MAGIC)) {
-            dest.delete()
+            captureDest.delete()
             throw ToolException("screencap menghasilkan file bukan PNG")
         }
+        var width = 0
+        var height = 0
+        if (needConvert) {
+            try {
+                val original = BitmapFactory.decodeFile(captureDest.absolutePath)
+                    ?: throw ToolException("screencap PNG tidak bisa didekode untuk kompres")
+                val scaled = if (maxWidth != null && original.width > maxWidth) {
+                    val targetHeight =
+                        (original.height.toLong() * maxWidth / original.width)
+                            .toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(original, maxWidth, targetHeight, true)
+                } else {
+                    original
+                }
+                width = scaled.width
+                height = scaled.height
+                FileOutputStream(dest).use { out ->
+                    val ok = if (format == "jpeg") {
+                        scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                    } else {
+                        scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    }
+                    if (!ok) throw ToolException("kompres screencap ke $format gagal")
+                }
+                if (scaled !== original) scaled.recycle()
+                original.recycle()
+            } finally {
+                captureDest.delete()
+            }
+        } else {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(dest.absolutePath, opts)
+            width = opts.outWidth
+            height = opts.outHeight
+        }
+        if (!dest.isFile) throw ToolException("screencap tidak menghasilkan file")
         val size = dest.length()
-        commandLog.logNote("screencap -> ${dest.absolutePath} ($size byte)")
-        return JSONObject().put("path", dest.absolutePath).put("size", size)
+        commandLog.logNote(
+            "screencap -> ${dest.absolutePath} ($size byte, $format ${width}x$height)"
+        )
+        return JSONObject()
+            .put("path", dest.absolutePath)
+            .put("size", size)
+            .put("format", format)
+            .put("width", width)
+            .put("height", height)
     }
 
     private fun toolInput(args: JSONObject): JSONObject {
@@ -960,6 +1045,83 @@ class Tools(
             }
             throw ToolException("tidak bisa menentukan app yang sedang tampil (dumpsys kosong?)")
         }
+        if (action == "list") {
+            val filter = args.optString("filter", "")
+            val limit = if (args.has("limit") && !args.isNull("limit")) {
+                intArgStrict(args, "limit")
+            } else {
+                100
+            }
+            if (limit < 1 || limit > 500) {
+                throw ToolException("limit harus 1..500")
+            }
+            val pm = context.packageManager
+            val all = pm.getInstalledPackages(0)
+            val rows = all.map { info ->
+                val label = info.applicationInfo?.let {
+                    pm.getApplicationLabel(it).toString()
+                } ?: info.packageName
+                Triple(info, label, apkSize(info))
+            }.filter { (info, label, _) ->
+                filter.isEmpty() ||
+                    info.packageName.contains(filter, ignoreCase = true) ||
+                    label.contains(filter, ignoreCase = true)
+            }.sortedBy { it.second.lowercase() }
+            val apps = JSONArray()
+            for ((info, label, size) in rows.take(limit)) {
+                apps.put(
+                    JSONObject()
+                        .put("package", info.packageName)
+                        .put("label", label)
+                        .put("version_name", info.versionName ?: JSONObject.NULL)
+                        .put("apk_size", size)
+                )
+            }
+            val filterNote = if (filter.isEmpty()) "" else " filter=$filter"
+            commandLog.logNote(
+                "app list$filterNote -> ${apps.length()} dari ${rows.size} app"
+            )
+            return JSONObject()
+                .put("count", apps.length())
+                .put("total", rows.size)
+                .put("apps", apps)
+        }
+        if (action == "info") {
+            val pkg = validatePackage(args.opt("package"))
+            val pm = context.packageManager
+            val info = try {
+                pm.getPackageInfo(pkg, 0)
+            } catch (e: PackageManager.NameNotFoundException) {
+                throw ToolException("package $pkg tidak terpasang")
+            }
+            val appInfo = info.applicationInfo
+            val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
+            commandLog.logNote("app info $pkg")
+            return JSONObject()
+                .put("package", info.packageName)
+                .put(
+                    "label",
+                    appInfo?.let { pm.getApplicationLabel(it).toString() }
+                        ?: info.packageName,
+                )
+                .put("version_name", info.versionName ?: JSONObject.NULL)
+                .put("version_code", info.longVersionCode)
+                .put("apk_size", apkSize(info))
+                .put("first_install_time", info.firstInstallTime)
+                .put(
+                    "first_install_iso",
+                    synchronized(iso) { iso.format(Date(info.firstInstallTime)) },
+                )
+                .put("last_update_time", info.lastUpdateTime)
+                .put(
+                    "last_update_iso",
+                    synchronized(iso) { iso.format(Date(info.lastUpdateTime)) },
+                )
+                .put("target_sdk", appInfo?.targetSdkVersion ?: JSONObject.NULL)
+                .put("min_sdk", appInfo?.minSdkVersion ?: JSONObject.NULL)
+                .put("system_app", ((appInfo?.flags ?: 0) and
+                    android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0)
+        }
         if (action == "launch") {
             val pkg = validatePackage(args.opt("package"))
             val resolveResult = androidCmd(
@@ -993,7 +1155,15 @@ class Tools(
                 .put("exit_code", startResult.exitCode)
                 .put("output", truncate(out2))
         }
-        throw ToolException("action harus 'launch' atau 'current'")
+        throw ToolException("action harus 'current', 'list', 'info', atau 'launch'")
+    }
+
+    /** Ukuran APK base + split, byte. */
+    private fun apkSize(info: android.content.pm.PackageInfo): Long {
+        val appInfo = info.applicationInfo ?: return 0
+        var total = File(appInfo.sourceDir).length()
+        appInfo.splitSourceDirs?.forEach { total += File(it).length() }
+        return total
     }
 
     private fun toolScreenrecord(args: JSONObject): JSONObject {
