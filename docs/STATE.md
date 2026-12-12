@@ -2,6 +2,21 @@
 
 ## Status
 
+- v0.2.4 (vc7): fix ui_dump. Tunnel v0.2.3 TERSAMBUNG di HP user dan
+  13 tool terverifikasi live dari klien; satu yang gagal ui_dump:
+  "XML hierarchy tidak bisa diparse: Unexpected token (position:TEXT
+  ANDROID_ART_ROOT...@26:1 ...)". Akar: teks non-XML ikut masuk
+  stdout yang diumpankan ke parser (export tanpa argumen mencetak
+  seluruh environment; uiautomator mencetak "UI hierarchy dumped
+  to: ..."). Fix dua lapis: (1) stdout export + uiautomator dibuang
+  ke /dev/null, stderr uiautomator disimpan ke file dan diteruskan
+  bila dump gagal, jadi stdout sukses murni isi file hasil dump;
+  (2) substring XML diekstrak (<?xml/<hierarchy yang lebih dulu ..
+  </hierarchy> terakhir) sebelum diparse/disimpan/dikembalikan.
+  Bila substring tidak ditemukan (atau parse tetap gagal), error
+  menyertakan 200 karakter pertama teks teredaksi SecretRedactor.
+  Format respons sukses tidak berubah. ui_dump live di HP belum
+  terbukti.
 - v0.2.3 (vc6): token tunnel tahan tempelan kotor + validasi lokal.
   Latar: v0.2.2 di HP user berhenti "Provided Tunnel token is not
   valid" (exit 255, restart loop 5x); jalur token di code bersih dan
@@ -103,8 +118,8 @@
 
 ## Belum terbukti (butuh tes HP user)
 
-- Start service, prompt Magisk, server listen, tunnel tersambung.
-- Tool exec/job/list_dir/tail_log/logcat dari klien devbox-mcp.py.
+- Tool selain 13 yang terverifikasi live (termasuk ui_dump sesudah
+  fix v0.2.4).
 - Autostart boot, auto-stop, notifikasi Stop.
 
 ## Pola kegagalan CI

@@ -593,16 +593,27 @@ class Tools(
 
     private fun toolUiDump(args: JSONObject): JSONObject {
         val tmp = "/data/local/tmp/mcp-uidump-${randomHex(4)}.xml"
+        val errTmp = "$tmp.err"
         // Environment Android lengkap dipanen dari /proc/1/environ seperti
         // server lama: tanpa BOOTCLASSPATH dkk app_process (uiautomator)
         // gagal diam-diam. Nilai env tidak mengandung spasi.
+        // stdout export dan uiautomator dibuang ke /dev/null: keduanya
+        // bisa mencetak teks non-XML (export tanpa argumen mencetak
+        // seluruh environment; uiautomator mencetak "UI hierarchy
+        // dumped to: ...") yang mengotori stdout sebelum isi file XML
+        // di-cat — itu akar bug parse di HP user (v0.2.3: parser
+        // tersandung teks ANDROID_ART_ROOT di baris 26). stderr
+        // uiautomator disimpan ke file dan diteruskan bila dump gagal,
+        // supaya stdout sukses isinya murni file hasil dump.
         val cmd = "export \$(tr '\\0' '\\n' < /proc/1/environ | " +
             "grep -E '^(BOOTCLASSPATH|DEX2OATBOOTCLASSPATH|ANDROID_DATA|ANDROID_ROOT|" +
             "ANDROID_STORAGE|EXTERNAL_STORAGE|ANDROID_ART_ROOT|ANDROID_I18N_ROOT|" +
-            "ANDROID_TZDATA_ROOT)=' | tr '\\n' ' '); " +
-            "/system/bin/uiautomator dump ${shellQuote(tmp)}; ec=\$?; " +
-            "if [ \$ec -eq 0 ]; then cat ${shellQuote(tmp)}; ec=\$?; fi; " +
-            "rm -f ${shellQuote(tmp)}; exit \$ec"
+            "ANDROID_TZDATA_ROOT)=' | tr '\\n' ' ') >/dev/null 2>&1; " +
+            "/system/bin/uiautomator dump ${shellQuote(tmp)} " +
+            ">/dev/null 2>${shellQuote(errTmp)}; ec=\$?; " +
+            "if [ \$ec -eq 0 ]; then cat ${shellQuote(tmp)}; ec=\$?; " +
+            "else cat ${shellQuote(errTmp)} >&2; fi; " +
+            "rm -f ${shellQuote(tmp)} ${shellQuote(errTmp)}; exit \$ec"
         val result = RootExec.run(cmd, timeoutSec = 60)
         if (result.exitCode != 0) {
             throw ToolException(
@@ -610,13 +621,21 @@ class Tools(
                     (result.stderr + result.stdout).trim()
             )
         }
-        val xmlText = result.stdout
-        if (xmlText.isBlank()) {
+        val rawText = result.stdout
+        if (rawText.isBlank()) {
             throw ToolException(
                 "uiautomator dump tidak menghasilkan file " +
                     "(cek logcat; kemungkinan environment Android tidak lengkap)"
             )
         }
+        // Jaring pengaman kedua: walau stdout sudah dibersihkan di atas,
+        // teks dump bisa saja masih mengandung preamble non-XML (output
+        // uiautomator di ROM tertentu / isi file dump). Ekstrak substring
+        // XML-nya saja sebelum diparse, disimpan, dan dikembalikan.
+        val xmlText = extractHierarchyXml(rawText) ?: throw ToolException(
+            "XML hierarchy tidak ditemukan di output uiautomator dump " +
+                "(${rawText.length} byte). Awal output: ${dumpSnippet(rawText)}"
+        )
         var nodeCount = 0
         val clickable = JSONArray()
         try {
@@ -655,7 +674,10 @@ class Tools(
                 event = parser.next()
             }
         } catch (e: Exception) {
-            throw ToolException("XML hierarchy tidak bisa diparse: ${e.message}")
+            throw ToolException(
+                "XML hierarchy tidak bisa diparse: ${e.message}. " +
+                    "Awal XML: ${dumpSnippet(xmlText)}"
+            )
         }
         val dest = resolve("devbox-mcp/ui_dumps/ui-${stamp()}-${randomHex(3)}.xml")
         dest.parentFile?.mkdirs()
@@ -671,6 +693,31 @@ class Tools(
             .put("clickable", clickable)
             .put("xml", truncate(xmlText))
     }
+
+    /**
+     * Ekstrak substring XML hierarchy dari teks dump yang mungkin
+     * mengandung preamble non-XML: mulai dari `<?xml` atau `<hierarchy`
+     * (yang ditemukan lebih dulu) sampai `</hierarchy>` terakhir.
+     * Null bila tidak ada substring XML yang utuh.
+     */
+    private fun extractHierarchyXml(raw: String): String? {
+        val declIdx = raw.indexOf("<?xml")
+        val hierIdx = raw.indexOf("<hierarchy")
+        val start = when {
+            declIdx >= 0 && hierIdx >= 0 -> minOf(declIdx, hierIdx)
+            declIdx >= 0 -> declIdx
+            else -> hierIdx
+        }
+        if (start < 0) return null
+        val endTag = "</hierarchy>"
+        val end = raw.lastIndexOf(endTag)
+        if (end <= start) return null
+        return raw.substring(start, end + endTag.length)
+    }
+
+    /** 200 karakter pertama teks dump, teredaksi, untuk pesan error. */
+    private fun dumpSnippet(text: String): String =
+        SecretRedactor.redact(text.take(200)).replace(Regex("\\s+"), " ").trim()
 
     private fun toolApp(args: JSONObject): JSONObject {
         val action = args.optString("action", "")
