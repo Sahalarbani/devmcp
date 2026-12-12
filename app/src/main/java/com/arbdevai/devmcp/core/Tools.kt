@@ -1,9 +1,14 @@
 package com.arbdevai.devmcp.core
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.util.Base64
 import android.util.Xml
 import java.io.File
@@ -27,6 +32,7 @@ import org.xmlpull.v1.XmlPullParser
  * install_apk/wake) jalan lewat root shell native, bukan chroot lagi.
  * v0.3.1: ui_find + ui_tap (total 20 tool), screencap kompres,
  * app list/info.
+ * v0.3.3: clipboard, network, process, archive (total 24 tool).
  */
 class Tools(
     private val context: Context,
@@ -291,6 +297,29 @@ class Tools(
             ),
             handler = ::toolWake,
         ),
+        ToolDef(
+            name = "clipboard",
+            description = "Clipboard HP. action 'get': teks clipboard saat ini (text null + empty true bila kosong). action 'set': isi clipboard dengan text. Android 10+ membatasi akses clipboard dari background; app mencoba izin appop via root, dan bila sistem tetap membatasi, error jelas (bukan hasil kosong palsu). Isi clipboard tidak pernah masuk log.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "\"get\" atau \"set\""),
+                    "text" to prop("string", "set: teks yang dimasukkan ke clipboard, maks 100000 karakter"),
+                ),
+                required = listOf("action"),
+            ),
+            handler = ::toolClipboard,
+        ),
+        ToolDef(
+            name = "network",
+            description = "Info jaringan ringkas (read-only). action 'info': tipe koneksi aktif (wifi/seluler/ethernet/vpn/tidak ada), SSID WiFi, IP lokal, gateway, DNS, kekuatan sinyal WiFi (dBm), kecepatan link (Mbps). Field yang tidak tersedia = null.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "\"info\""),
+                ),
+                required = listOf("action"),
+            ),
+            handler = ::toolNetwork,
+        ),
     )
 
     private val byName: Map<String, ToolDef> = registry.associateBy { it.name }
@@ -364,6 +393,10 @@ class Tools(
         "input", "ui_tap", "install_apk" -> true
         "app" -> args.optString("action", "") == "launch"
         "wake" -> args.optString("action", "") in setOf("on", "off")
+        // v0.3.3: clipboard set + archive zip/unzip mengubah keadaan;
+        // clipboard get, network, process, archive hash = baca.
+        "clipboard" -> args.optString("action", "") == "set"
+        "archive" -> args.optString("action", "") in setOf("zip", "unzip")
         else -> false
     }
 
@@ -1336,6 +1369,223 @@ class Tools(
             listOf("settings", "get", "global", "stay_on_while_plugged_in"), 15
         )
         return result.stdout.trim().toIntOrNull()
+    }
+
+    // ------------------------------------------------------------------
+    // Tool v0.3.3 Bagian 1: clipboard, network.
+    // Clipboard: Android 10+ hanya mengizinkan baca/tulis clipboard
+    // untuk app yang sedang fokus / IME default, kecuali appop
+    // READ_CLIPBOARD/WRITE_CLIPBOARD di-allow (bisa diset root lewat
+    // appops). Jalur: ClipboardManager langsung -> bila kosong/gagal,
+    // set appop allow via root -> ulangi sekali -> bila tetap tidak
+    // dapat, bedakan clipboard kosong vs akses dibatasi lewat mode
+    // appop + dumpsys clipboard, dan laporkan apa adanya. Tanpa
+    // activity transparan (mengganggu user). Isi clipboard TIDAK
+    // pernah masuk log; hanya action + panjang teks.
+    // ------------------------------------------------------------------
+
+    private fun clipboardManager(): ClipboardManager =
+        context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+
+    /** Teks clipboard saat ini, atau null bila tidak ada/tidak terbaca. */
+    private fun readClipboardText(): String? {
+        val clip = try {
+            clipboardManager().primaryClip
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        if (clip.itemCount == 0) return null
+        return clip.getItemAt(0).coerceToText(context)?.toString()
+    }
+
+    /** Set appop clipboard allow untuk package ini lewat root. */
+    private fun grantClipboardAppOps() {
+        RootExec.run(
+            "appops set ${context.packageName} READ_CLIPBOARD allow; " +
+                "appops set ${context.packageName} WRITE_CLIPBOARD allow",
+            timeoutSec = 15,
+        )
+    }
+
+    /** Mode appop READ_CLIPBOARD ("allow"/"ignore"/...), null bila tak terbaca. */
+    private fun clipboardReadAppOpMode(): String? {
+        val result = RootExec.run(
+            "appops get ${context.packageName} READ_CLIPBOARD", timeoutSec = 15
+        )
+        // Contoh output: "READ_CLIPBOARD: allow; time=+1m2s ago" atau
+        // "No operations." bila belum pernah diset.
+        val match = Regex("READ_CLIPBOARD:\\s*(\\w+)").find(result.stdout)
+        return match?.groupValues?.get(1)
+    }
+
+    /**
+     * True bila dumpsys clipboard (root) menunjukkan ada primary clip.
+     * Dipakai membedakan clipboard kosong vs akses API dibatasi
+     * sistem, supaya hasil kosong tidak menipu. Isi clip tidak
+     * diparse/dikembalikan dari jalur ini, hanya keberadaannya.
+     */
+    private fun dumpsysHasPrimaryClip(): Boolean {
+        val result = androidCmd(listOf("dumpsys", "clipboard"), 15)
+        val out = result.stdout
+        // Format AOSP: baris "Primary clip:" diikuti detail, atau
+        // "mPrimaryClip=ClipData {...}" / "=null" pada versi lama.
+        if ("mPrimaryClip=null" in out) return false
+        if ("mPrimaryClip=" in out) return true
+        val idx = out.indexOf("Primary clip:")
+        if (idx < 0) return false
+        val tail = out.substring(idx).lineSequence().drop(1)
+            .map { it.trim() }.filter { it.isNotEmpty() }.firstOrNull()
+        return tail != null && !tail.startsWith("null") &&
+            !tail.startsWith("Primary clip owner")
+    }
+
+    private fun toolClipboard(args: JSONObject): JSONObject {
+        val action = args.optString("action", "")
+        if (action == "get") {
+            var text = readClipboardText()
+            if (text == null) {
+                grantClipboardAppOps()
+                text = readClipboardText()
+            }
+            if (text == null) {
+                val mode = clipboardReadAppOpMode()
+                if (mode != "allow" || dumpsysHasPrimaryClip()) {
+                    commandLog.logNote("clipboard get -> akses dibatasi sistem")
+                    throw ToolException(
+                        "akses clipboard dibatasi sistem (Android 10+ hanya " +
+                            "mengizinkan app yang sedang fokus/IME default; " +
+                            "izin appop READ_CLIPBOARD sudah dicoba via root " +
+                            "tapi clipboard tetap tidak terbaca dari background). " +
+                            "Buka app DevMCP ke depan lalu ulangi, atau salin " +
+                            "teksnya manual."
+                    )
+                }
+                commandLog.logNote("clipboard get -> kosong")
+                return JSONObject()
+                    .put("text", JSONObject.NULL)
+                    .put("length", 0)
+                    .put("empty", true)
+            }
+            commandLog.logNote("clipboard get -> ${text.length} karakter")
+            return JSONObject()
+                .put("text", text)
+                .put("length", text.length)
+                .put("empty", text.isEmpty())
+        }
+        if (action == "set") {
+            val text = args.opt("text") as? String
+                ?: throw ToolException("text harus string")
+            if (text.length > 100_000) {
+                throw ToolException("text maksimal 100000 karakter")
+            }
+            grantClipboardAppOps()
+            try {
+                clipboardManager().setPrimaryClip(
+                    ClipData.newPlainText("DevMCP", text)
+                )
+            } catch (e: Exception) {
+                throw ToolException("set clipboard gagal: ${e.message}")
+            }
+            // Verifikasi baca balik bila sistem mengizinkan; set dari
+            // background bisa ditolak diam-diam oleh ClipboardService.
+            val back = readClipboardText()
+            val verified = back == text
+            if (back != null && !verified) {
+                commandLog.logNote("clipboard set -> isi tidak berubah (dibatasi sistem)")
+                throw ToolException(
+                    "set clipboard ditolak sistem: isi clipboard tidak " +
+                        "berubah (Android 10+ membatasi tulis clipboard " +
+                        "dari background; izin appop WRITE_CLIPBOARD sudah " +
+                        "dicoba via root). Buka app DevMCP ke depan lalu ulangi."
+                )
+            }
+            commandLog.logNote(
+                "clipboard set -> ${text.length} karakter" +
+                    if (verified) " (terverifikasi)" else " (tidak terverifikasi baca balik)"
+            )
+            return JSONObject()
+                .put("length", text.length)
+                .put("verified", verified)
+        }
+        throw ToolException("action harus 'get' atau 'set'")
+    }
+
+    private fun toolNetwork(args: JSONObject): JSONObject {
+        val action = args.optString("action", "")
+        if (action != "info") throw ToolException("action harus 'info'")
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE)
+            as ConnectivityManager
+        val network = cm.activeNetwork
+        val caps = network?.let { cm.getNetworkCapabilities(it) }
+        val type = when {
+            caps == null -> "tidak ada"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "seluler"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+            else -> "lainnya"
+        }
+        val linkProps = network?.let { cm.getLinkProperties(it) }
+        val addresses = linkProps?.linkAddresses?.map { it.address } ?: emptyList()
+        val ip = (addresses.firstOrNull { it is java.net.Inet4Address }
+            ?: addresses.firstOrNull())?.hostAddress
+        val gateway = linkProps?.routes
+            ?.firstOrNull { it.isDefaultRoute && it.gateway != null }
+            ?.gateway?.hostAddress
+        val dns = JSONArray()
+        linkProps?.dnsServers?.forEach { dns.put(it.hostAddress) }
+
+        // SSID/sinyal/link speed: dari API, SSID butuh izin lokasi di
+        // Android 10+ (hasilnya "<unknown ssid>"), jadi jalur utama
+        // root `dumpsys wifi` baris mWifiInfo; API jadi fallback
+        // sinyal/link speed.
+        var ssid: String? = null
+        var signalDbm: Int? = null
+        var linkSpeedMbps: Int? = null
+        if (type == "wifi") {
+            val dump = RootExec.run(
+                "dumpsys wifi | grep -m1 'mWifiInfo'", timeoutSec = 20
+            )
+            val line = dump.stdout
+            ssid = Regex("SSID:\\s*\"?([^,\"]+)\"?\\s*,\\s*BSSID:")
+                .find(line)?.groupValues?.get(1)?.trim()
+                ?.takeIf { it.isNotEmpty() && it != "<unknown ssid>" }
+            signalDbm = Regex("RSSI:\\s*(-?\\d+)")
+                .find(line)?.groupValues?.get(1)?.toIntOrNull()
+            linkSpeedMbps = Regex("Link speed:\\s*(\\d+)\\s*Mbps")
+                .find(line)?.groupValues?.get(1)?.toIntOrNull()
+            if (signalDbm == null || linkSpeedMbps == null || ssid == null) {
+                @Suppress("DEPRECATION")
+                val info = (context.applicationContext
+                    .getSystemService(Context.WIFI_SERVICE) as WifiManager)
+                    .connectionInfo
+                if (info != null) {
+                    if (signalDbm == null && info.rssi != -127) signalDbm = info.rssi
+                    if (linkSpeedMbps == null && info.linkSpeed > 0) {
+                        linkSpeedMbps = info.linkSpeed
+                    }
+                    if (ssid == null) {
+                        @Suppress("DEPRECATION")
+                        ssid = info.ssid?.trim('"')
+                            ?.takeIf { it.isNotEmpty() && it != "<unknown ssid>" }
+                    }
+                }
+            }
+        }
+        commandLog.logNote(
+            "network info -> $type" +
+                (ssid?.let { " ssid=$it" } ?: "") +
+                (signalDbm?.let { " ${it}dBm" } ?: "")
+        )
+        return JSONObject()
+            .put("type", type)
+            .put("ssid", ssid ?: JSONObject.NULL)
+            .put("ip", ip ?: JSONObject.NULL)
+            .put("gateway", gateway ?: JSONObject.NULL)
+            .put("dns", dns)
+            .put("signal_dbm", signalDbm ?: JSONObject.NULL)
+            .put("link_speed_mbps", linkSpeedMbps ?: JSONObject.NULL)
+            .put("interface", linkProps?.interfaceName ?: JSONObject.NULL)
     }
 
     /** Jalankan binary /system/bin lewat root shell, argumen di-quote satu-satu. */
