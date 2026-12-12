@@ -2,7 +2,14 @@
 
 ## Status
 
-- Bagian 2 v0.2.0 (vc3): 11 tool tambahan persis mcp_server.py —
+- v0.2.1 (vc4): tambah tombol "Salin log" di samping label Log —
+  menyalin seluruh buffer log app ke clipboard + toast "Log disalin"
+  (permintaan user 2026-12-12, biar gampang kirim log tanpa
+  screenshot). Tanpa perubahan lain.
+- Bagian 2 v0.2.0 (vc3) CI hijau run 48989687303 (commit 5c1bb8d),
+  release terbit, APK 38.897.133 byte sha256
+  926c52d06d216954231b7c6654d9effdb7e7f1cf62fafe47dbfb5832b93a035f,
+  cert sama v0.1.0. Isi: 11 tool tambahan persis mcp_server.py —
   read_file, write_file, read_file_chunk, write_file_chunk (base64
   chunk 32 KB), screencap, input (tap/swipe/keyevent/text, validasi
   sama), ui_dump (uiautomator + env dipanen dari /proc/1/environ,

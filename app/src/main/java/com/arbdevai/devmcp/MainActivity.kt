@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings as AndroidSettings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -111,6 +112,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun DevMcpScreen() {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val settings = remember { Settings(context) }
     val status by ServerState.status.collectAsStateWithLifecycle()
     val logLines by ServerState.logLines.collectAsStateWithLifecycle()
@@ -254,7 +256,22 @@ private fun DevMcpScreen() {
                 },
             )
 
-            Text("Log", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Log", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(logLines.joinToString("\n")))
+                        Toast.makeText(context, "Log disalin", Toast.LENGTH_SHORT).show()
+                    },
+                    enabled = logLines.isNotEmpty(),
+                ) {
+                    Text("Salin log", color = Lime, fontSize = 12.sp)
+                }
+            }
             LogView(logLines, Modifier.weight(1f))
         }
     }
