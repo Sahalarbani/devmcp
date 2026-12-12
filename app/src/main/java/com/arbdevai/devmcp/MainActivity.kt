@@ -18,6 +18,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,15 +32,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -55,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,12 +69,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -77,20 +87,42 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.arbdevai.devmcp.core.LogClassifier
+import com.arbdevai.devmcp.core.LogKind
 import com.arbdevai.devmcp.core.ServerState
 import com.arbdevai.devmcp.core.Settings
 import com.arbdevai.devmcp.core.TunnelState
 import com.arbdevai.devmcp.core.randomHex
 import kotlinx.coroutines.delay
 
+// Palet mockup redesain v0.3.0: dark OLED + volt lime, kartu #141414.
 private val Lime = Color(0xFFC6F135)
 private val BgBlack = Color(0xFF000000)
-private val Surface = Color(0xFF121212)
+private val Surface = Color(0xFF141414)
 private val SurfaceVariant = Color(0xFF1E1E1E)
-private val Border = Color(0xFF2A2A2A)
-private val TextMain = Color(0xFFE8E8E8)
-private val TextMuted = Color(0xFF9E9E9E)
-private val ErrorRed = Color(0xFFFF6B6B)
+private val Border = Color(0xFF262626)
+private val DividerColor = Color(0xFF1E1E1E)
+private val TextMain = Color(0xFFEEEEEE)
+private val TextMuted = Color(0xFF9A9A9A)
+private val ErrorRed = Color(0xFFFF5C5C)
+private val WarningYellow = Color(0xFFFFC94D)
+private val CommandCyan = Color(0xFF7DD3FC)
+private val LogDim = Color(0xFF777777)
+private val LogTimestamp = Color(0xFF555555)
+private val LogInfo = Color(0xFFBBBBBB)
+private val LogBoxBg = Color(0xFF0A0A0A)
+
+private enum class Tab(val label: String, val iconRes: Int) {
+    SERVER("Server", R.drawable.ic_tab_server),
+    LOG("Log", R.drawable.ic_tab_log),
+    SETTINGS("Pengaturan", R.drawable.ic_tab_settings),
+}
+
+private enum class LogFilter(val label: String) {
+    SEMUA("Semua"),
+    ERROR("Error"),
+    TUNNEL("Tunnel"),
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -119,10 +151,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun DevMcpScreen() {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val settings = remember { Settings(context) }
     val status by ServerState.status.collectAsStateWithLifecycle()
     val logLines by ServerState.logLines.collectAsStateWithLifecycle()
+    var tab by remember { mutableStateOf(Tab.SERVER) }
 
     var mcpToken by remember { mutableStateOf(settings.mcpToken) }
     var tunnelToken by remember { mutableStateOf(settings.tunnelToken) }
@@ -186,8 +218,8 @@ private fun DevMcpScreen() {
                 .fillMaxSize()
                 .padding(innerPadding)
                 .imePadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 14.dp)
+                .padding(top = 12.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -196,113 +228,601 @@ private fun DevMcpScreen() {
                 Text(
                     "DevMCP",
                     color = TextMain,
-                    fontSize = 18.sp,
+                    fontSize = 19.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     "v${BuildConfig.VERSION_NAME}",
-                    color = TextMuted,
+                    color = Color(0xFF888888),
                     fontSize = 12.sp,
                 )
                 Spacer(Modifier.weight(1f))
                 Text(
                     if (status.running) "JALAN" else "MATI",
                     color = if (status.running) Lime else TextMuted,
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                 )
             }
+            Spacer(Modifier.height(12.dp))
 
-            StatusCard(status)
-
-            if (status.running) {
-                OutlinedButton(
-                    onClick = { DevMcpService.stop(context) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ErrorRed),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, ErrorRed),
-                ) {
-                    Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Stop", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Box(modifier = Modifier.weight(1f)) {
+                when (tab) {
+                    Tab.SERVER -> ServerTab(
+                        status = status,
+                        onStart = { onStart() },
+                        onStop = { DevMcpService.stop(context) },
+                    )
+                    Tab.LOG -> LogTab(logLines)
+                    Tab.SETTINGS -> SettingsTab(
+                        storageGranted = storageGranted,
+                        workDirPath = status.workDirPath.ifEmpty { DevMcpService.WORK_DIR_PATH },
+                        mcpToken = mcpToken,
+                        onMcpTokenChange = { value ->
+                            mcpToken = value
+                            settings.mcpToken = value
+                        },
+                        tunnelToken = tunnelToken,
+                        onTunnelTokenChange = { value ->
+                            tunnelToken = value
+                            settings.tunnelToken = value
+                        },
+                        autostart = autostart,
+                        onAutostartChange = { value ->
+                            autostart = value
+                            settings.autostart = value
+                        },
+                        autoStop = autoStop,
+                        onAutoStopChange = { value ->
+                            autoStop = value
+                            settings.autoStopEnabled = value
+                        },
+                        autoStopMinutes = autoStopMinutes,
+                        onAutoStopMinutesChange = { value ->
+                            autoStopMinutes = value.filter { c -> c.isDigit() }.take(4)
+                            autoStopMinutes.toIntOrNull()?.let { minutes ->
+                                settings.autoStopMinutes = minutes
+                            }
+                        },
+                    )
                 }
-            } else {
-                Button(
-                    onClick = { onStart() },
+            }
+
+            TabBar(tab) { tab = it }
+        }
+    }
+}
+
+@Composable
+private fun TabBar(current: Tab, onSelect: (Tab) -> Unit) {
+    Column {
+        HorizontalDivider(color = Color(0xFF222222))
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Tab.entries.forEach { item ->
+                val active = item == current
+                val color = if (active) Lime else Color(0xFF888888)
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Lime,
-                        contentColor = Color.Black,
-                    ),
+                        .weight(1f)
+                        .clickable { onSelect(item) }
+                        .padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Start", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Icon(
+                        painter = painterResource(item.iconRes),
+                        contentDescription = item.label,
+                        tint = color,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Text(item.label, color = color, fontSize = 12.sp)
                 }
             }
+        }
+    }
+}
 
-            status.lastError?.let { error ->
-                Text(error, color = ErrorRed, fontSize = 12.sp)
+/** Tab Server: kartu status + tombol Start/Stop saja (mockup). */
+@Composable
+private fun ServerTab(
+    status: com.arbdevai.devmcp.core.ServerStatus,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val context = LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        StatusCard(status)
+        if (status.running) {
+            OutlinedButton(
+                onClick = onStop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = ErrorRed),
+                border = androidx.compose.foundation.BorderStroke(1.5.dp, ErrorRed),
+            ) {
+                Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Stop", fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
-
-            if (!storageGranted) {
-                StoragePermissionCard(onGrantClick = { openStorageSettings(context) })
+        } else {
+            Button(
+                onClick = onStart,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Lime,
+                    contentColor = Color.Black,
+                ),
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Start", fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
+        }
+        status.lastError?.let { error ->
+            Text(error, color = ErrorRed, fontSize = 12.sp)
+        }
+        Spacer(Modifier.weight(1f))
+        Text(
+            "Token dan pengaturan lain ada di tab Pengaturan.",
+            color = LogDim,
+            fontSize = 12.sp,
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+        )
+        Spacer(Modifier.height(6.dp))
+    }
+}
 
-            SettingsCard(
-                mcpToken = mcpToken,
-                onMcpTokenChange = { value ->
-                    mcpToken = value
-                    settings.mcpToken = value
-                },
-                tunnelToken = tunnelToken,
-                onTunnelTokenChange = { value ->
-                    tunnelToken = value
-                    settings.tunnelToken = value
-                },
-                autostart = autostart,
-                onAutostartChange = { value ->
-                    autostart = value
-                    settings.autostart = value
-                },
-                autoStop = autoStop,
-                onAutoStopChange = { value ->
-                    autoStop = value
-                    settings.autoStopEnabled = value
-                },
-                autoStopMinutes = autoStopMinutes,
-                onAutoStopMinutesChange = { value ->
-                    autoStopMinutes = value.filter { c -> c.isDigit() }.take(4)
-                    autoStopMinutes.toIntOrNull()?.let { value ->
-                        settings.autoStopMinutes = value
-                    }
+@Composable
+private fun StatusCard(status: com.arbdevai.devmcp.core.ServerStatus) {
+    val context = LocalContext.current
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(status.running) {
+        while (status.running) {
+            nowMs = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+    val uptime = if (status.running && status.startedAtMs > 0) {
+        formatUptime(nowMs - status.startedAtMs)
+    } else {
+        "-"
+    }
+    val tunnelText = when (status.tunnelState) {
+        TunnelState.TERSAMBUNG -> "tersambung (${status.tunnelConnections} koneksi)"
+        TunnelState.MENYAMBUNG -> "menyambung..."
+        TunnelState.ERROR -> "error"
+        TunnelState.MATI -> "mati"
+    }
+    val tunnelColor = when (status.tunnelState) {
+        TunnelState.TERSAMBUNG -> Lime
+        TunnelState.ERROR -> ErrorRed
+        else -> TextMain
+    }
+    val rootText = when (status.rootOk) {
+        true -> "terdeteksi"
+        false -> "ditolak"
+        null -> "belum dicek"
+    }
+    CardBox {
+        StatusRow(
+            "Server MCP",
+            if (status.running) "jalan di 127.0.0.1:${Settings.PORT}" else "mati",
+        )
+        StatusRow("Umur proses", uptime)
+        StatusRow("Tunnel", tunnelText, tunnelColor)
+        StatusRow(
+            "Root",
+            rootText,
+            if (status.rootOk == false) ErrorRed else TextMain,
+        )
+        StatusRow("Job background", status.jobsRunning.toString())
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Folder kerja", color = TextMuted, fontSize = 14.sp)
+            Spacer(Modifier.weight(1f))
+            Text(
+                status.workDirPath.ifEmpty { DevMcpService.WORK_DIR_PATH },
+                color = TextMain,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(
+                "Buka folder",
+                color = Lime,
+                fontSize = 14.sp,
+                modifier = Modifier.clickable {
+                    openWorkFolder(
+                        context,
+                        status.workDirPath.ifEmpty { DevMcpService.WORK_DIR_PATH },
+                    )
                 },
             )
+        }
+    }
+}
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Log", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.weight(1f))
-                TextButton(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(logLines.joinToString("\n")))
-                        Toast.makeText(context, "Log disalin", Toast.LENGTH_SHORT).show()
-                    },
-                    enabled = logLines.isNotEmpty(),
+@Composable
+private fun StatusRow(label: String, value: String, valueColor: Color = TextMain) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = TextMuted, fontSize = 14.sp)
+        Spacer(Modifier.weight(1f))
+        Text(value, color = valueColor, fontSize = 14.sp)
+    }
+    HorizontalDivider(color = DividerColor)
+}
+
+@Composable
+private fun CardBox(content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Surface, RoundedCornerShape(16.dp))
+            .border(1.dp, Border, RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp),
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text.uppercase(),
+        color = Color(0xFF8A8A8A),
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 1.sp,
+        modifier = Modifier.padding(start = 2.dp, top = 6.dp, bottom = 2.dp),
+    )
+}
+
+/** Tab Log: layar penuh, berwarna per baris, chip filter (mockup). */
+@Composable
+private fun LogTab(logLines: List<String>) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var filter by remember { mutableStateOf(LogFilter.SEMUA) }
+    val visible = remember(logLines, filter) {
+        when (filter) {
+            LogFilter.SEMUA -> logLines
+            LogFilter.ERROR -> logLines.filter { LogClassifier.isErrorOrWarning(it) }
+            LogFilter.TUNNEL -> logLines.filter { LogClassifier.isTunnel(it) }
+        }
+    }
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LogFilter.entries.forEach { item ->
+                val active = item == filter
+                Box(
+                    modifier = Modifier
+                        .background(
+                            if (active) Lime else Color.Transparent,
+                            RoundedCornerShape(999.dp),
+                        )
+                        .border(
+                            1.dp,
+                            if (active) Lime else Color(0xFF333333),
+                            RoundedCornerShape(999.dp),
+                        )
+                        .clickable { filter = item }
+                        .padding(horizontal = 13.dp, vertical = 5.dp),
                 ) {
-                    Text("Salin log", color = Lime, fontSize = 12.sp)
+                    Text(
+                        item.label,
+                        color = if (active) Color.Black else Color(0xFFBBBBBB),
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                    )
                 }
             }
-            LogView(logLines, Modifier.weight(1f))
+            Spacer(Modifier.weight(1f))
+            Text(
+                "Salin log",
+                color = Lime,
+                fontSize = 13.sp,
+                modifier = Modifier.clickable(enabled = visible.isNotEmpty()) {
+                    clipboard.setText(AnnotatedString(visible.joinToString("\n")))
+                    Toast.makeText(context, "Log disalin", Toast.LENGTH_SHORT).show()
+                },
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                "Bersihkan",
+                color = Color(0xFF999999),
+                fontSize = 13.sp,
+                modifier = Modifier.clickable(enabled = logLines.isNotEmpty()) {
+                    ServerState.clearLog()
+                },
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        LogView(visible, Modifier.weight(1f))
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun LogView(lines: List<String>, modifier: Modifier = Modifier) {
+    val listState = rememberLazyListState()
+    var lastSize by remember { mutableIntStateOf(0) }
+    LaunchedEffect(lines.size) {
+        if (lines.isNotEmpty()) {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            // Ikuti baris baru hanya bila user sedang di dekat bawah,
+            // atau daftar menyusut (ganti filter / bersihkan).
+            if (lastVisible >= lastSize - 3 || lines.size < lastSize) {
+                listState.scrollToItem(lines.size - 1)
+            }
+        }
+        lastSize = lines.size
+    }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(LogBoxBg, RoundedCornerShape(14.dp))
+            .border(1.dp, Border, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        if (lines.isEmpty()) {
+            Text("Belum ada log. Tekan Start di tab Server.", color = TextMuted, fontSize = 11.sp)
+        } else {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                itemsIndexed(lines) { _, line ->
+                    Text(
+                        coloredLogLine(line),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        lineHeight = 16.sp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Stempel waktu abu gelap, isi baris sesuai kategori warna. */
+private fun coloredLogLine(line: String): AnnotatedString {
+    val color = when (LogClassifier.classify(line)) {
+        LogKind.ERROR -> ErrorRed
+        LogKind.WARNING -> WarningYellow
+        LogKind.SUCCESS -> Lime
+        LogKind.COMMAND -> CommandCyan
+        LogKind.CLOUDFLARED -> LogDim
+        LogKind.INFO -> LogInfo
+    }
+    return buildAnnotatedString {
+        if (line.length > 11 && line[0] == '[' && line[9] == ']') {
+            withStyle(SpanStyle(color = LogTimestamp)) { append(line.substring(0, 11)) }
+            withStyle(SpanStyle(color = color)) { append(line.substring(11)) }
+        } else {
+            withStyle(SpanStyle(color = color)) { append(line) }
+        }
+    }
+}
+
+/** Tab Pengaturan: token + perilaku (seksi pembaruan menyusul). */
+@Composable
+private fun SettingsTab(
+    storageGranted: Boolean,
+    workDirPath: String,
+    mcpToken: String,
+    onMcpTokenChange: (String) -> Unit,
+    tunnelToken: String,
+    onTunnelTokenChange: (String) -> Unit,
+    autostart: Boolean,
+    onAutostartChange: (Boolean) -> Unit,
+    autoStop: Boolean,
+    onAutoStopChange: (Boolean) -> Unit,
+    autoStopMinutes: String,
+    onAutoStopMinutesChange: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (!storageGranted) {
+            StoragePermissionCard(onGrantClick = { openStorageSettings(context) })
+        }
+
+        SectionLabel("Token")
+        CardBox {
+            Column(
+                modifier = Modifier.padding(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                TokenField(
+                    label = "Token MCP (wajib, sama dengan yang di klien)",
+                    value = mcpToken,
+                    onValueChange = onMcpTokenChange,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { onMcpTokenChange(randomHex(16)) }) {
+                        Text("Buat token acak", color = Lime, fontSize = 12.sp)
+                    }
+                    TextButton(
+                        onClick = { clipboard.setText(AnnotatedString(mcpToken)) },
+                        enabled = mcpToken.isNotEmpty(),
+                    ) {
+                        Text("Salin", color = Lime, fontSize = 12.sp)
+                    }
+                }
+                TokenField(
+                    label = "Token tunnel Cloudflare (kosong = lokal saja)",
+                    value = tunnelToken,
+                    onValueChange = onTunnelTokenChange,
+                )
+            }
+        }
+
+        SectionLabel("Perilaku")
+        CardBox {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Autostart setelah boot", color = TextMain, fontSize = 14.sp)
+                Spacer(Modifier.weight(1f))
+                DevMcpSwitch(autostart, onAutostartChange)
+            }
+            HorizontalDivider(color = DividerColor)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Auto-stop", color = TextMain, fontSize = 14.sp)
+                Spacer(Modifier.weight(1f))
+                OutlinedTextField(
+                    value = autoStopMinutes,
+                    onValueChange = onAutoStopMinutesChange,
+                    modifier = Modifier.width(88.dp),
+                    singleLine = true,
+                    enabled = autoStop,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    suffix = { Text("mnt", fontSize = 11.sp, color = TextMuted) },
+                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp, color = TextMain),
+                    colors = tokenFieldColors(),
+                )
+                Spacer(Modifier.width(10.dp))
+                DevMcpSwitch(autoStop, onAutoStopChange)
+            }
+            HorizontalDivider(color = DividerColor)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Folder kerja", color = TextMuted, fontSize = 14.sp)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    workDirPath,
+                    color = TextMain,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    "Buka",
+                    color = Lime,
+                    fontSize = 14.sp,
+                    modifier = Modifier.clickable { openWorkFolder(context, workDirPath) },
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun DevMcpSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = Color.Black,
+            checkedTrackColor = Lime,
+            uncheckedThumbColor = TextMuted,
+            uncheckedTrackColor = SurfaceVariant,
+        ),
+    )
+}
+
+@Composable
+private fun TokenField(label: String, value: String, onValueChange: (String) -> Unit) {
+    var visible by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        label = { Text(label, fontSize = 11.sp) },
+        visualTransformation = if (visible) {
+            VisualTransformation.None
+        } else {
+            PasswordVisualTransformation()
+        },
+        trailingIcon = {
+            TextButton(onClick = { visible = !visible }) {
+                Text(if (visible) "Sembunyi" else "Lihat", color = Lime, fontSize = 12.sp)
+            }
+        },
+        textStyle = androidx.compose.ui.text.TextStyle(
+            fontSize = 13.sp,
+            color = TextMain,
+            fontFamily = FontFamily.Monospace,
+        ),
+        colors = tokenFieldColors(),
+    )
+}
+
+@Composable
+private fun tokenFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = Lime,
+    unfocusedBorderColor = Border,
+    focusedLabelColor = Lime,
+    unfocusedLabelColor = TextMuted,
+    cursorColor = Lime,
+    focusedContainerColor = Surface,
+    unfocusedContainerColor = Surface,
+    disabledContainerColor = Surface,
+    disabledBorderColor = Border,
+    disabledTextColor = TextMuted,
+)
+
+@Composable
+private fun StoragePermissionCard(onGrantClick: () -> Unit) {
+    CardBox {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                "Folder kerja /sdcard/DevMCP",
+                color = TextMain,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                "Beri izin akses semua file supaya hasil kerja agen (file, " +
+                    "screencap, rekaman, log) tersimpan di /sdcard/DevMCP dan " +
+                    "bisa dibuka dari file manager. Tanpa izin ini folder " +
+                    "kerja fallback ke penyimpanan privat app.",
+                color = TextMuted,
+                fontSize = 12.sp,
+            )
+            TextButton(onClick = onGrantClick) {
+                Text("Beri izin akses semua file", color = Lime, fontSize = 12.sp)
+            }
         }
     }
 }
@@ -359,280 +879,6 @@ private fun openWorkFolder(context: Context, path: String) {
             "Tidak bisa membuka $path (folder belum dibuat? tekan Start dulu)",
             Toast.LENGTH_LONG,
         ).show()
-    }
-}
-
-@Composable
-private fun StoragePermissionCard(onGrantClick: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Surface, RoundedCornerShape(10.dp))
-            .border(1.dp, Border, RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            "Folder kerja /sdcard/DevMCP",
-            color = TextMain,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        Text(
-            "Beri izin akses semua file supaya hasil kerja agen (file, " +
-                "screencap, rekaman, log) tersimpan di /sdcard/DevMCP dan " +
-                "bisa dibuka dari file manager. Tanpa izin ini folder " +
-                "kerja fallback ke penyimpanan privat app.",
-            color = TextMuted,
-            fontSize = 12.sp,
-        )
-        TextButton(onClick = onGrantClick) {
-            Text("Beri izin akses semua file", color = Lime, fontSize = 12.sp)
-        }
-    }
-}
-
-@Composable
-private fun StatusCard(status: com.arbdevai.devmcp.core.ServerStatus) {
-    val context = LocalContext.current
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(status.running) {
-        while (status.running) {
-            nowMs = System.currentTimeMillis()
-            delay(1000)
-        }
-    }
-    val uptime = if (status.running && status.startedAtMs > 0) {
-        formatUptime(nowMs - status.startedAtMs)
-    } else {
-        "-"
-    }
-    val tunnelText = when (status.tunnelState) {
-        TunnelState.TERSAMBUNG -> "tersambung (${status.tunnelConnections} koneksi)"
-        TunnelState.MENYAMBUNG -> "menyambung..."
-        TunnelState.ERROR -> "error"
-        TunnelState.MATI -> "mati"
-    }
-    val rootText = when (status.rootOk) {
-        true -> "terdeteksi"
-        false -> "ditolak"
-        null -> "belum dicek"
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Surface, RoundedCornerShape(10.dp))
-            .border(1.dp, Border, RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        StatusRow("Server MCP", if (status.running) "jalan di 127.0.0.1:${Settings.PORT}" else "mati")
-        StatusRow("Umur proses", uptime)
-        StatusRow("Tunnel", tunnelText)
-        StatusRow("Root", rootText)
-        StatusRow("Job background", status.jobsRunning.toString())
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Folder kerja", color = TextMuted, fontSize = 12.sp, modifier = Modifier.width(120.dp))
-            Text(
-                status.workDirPath.ifEmpty { DevMcpService.WORK_DIR_PATH },
-                color = TextMain,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(
-                onClick = {
-                    openWorkFolder(
-                        context,
-                        status.workDirPath.ifEmpty { DevMcpService.WORK_DIR_PATH },
-                    )
-                },
-            ) {
-                Text("Buka folder", color = Lime, fontSize = 12.sp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatusRow(label: String, value: String) {
-    Row(modifier = Modifier.fillMaxWidth()) {
-        Text(label, color = TextMuted, fontSize = 12.sp, modifier = Modifier.width(120.dp))
-        Text(value, color = TextMain, fontSize = 12.sp)
-    }
-}
-
-@Composable
-private fun SettingsCard(
-    mcpToken: String,
-    onMcpTokenChange: (String) -> Unit,
-    tunnelToken: String,
-    onTunnelTokenChange: (String) -> Unit,
-    autostart: Boolean,
-    onAutostartChange: (Boolean) -> Unit,
-    autoStop: Boolean,
-    onAutoStopChange: (Boolean) -> Unit,
-    autoStopMinutes: String,
-    onAutoStopMinutesChange: (String) -> Unit,
-) {
-    val clipboard = LocalClipboardManager.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Surface, RoundedCornerShape(10.dp))
-            .border(1.dp, Border, RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        TokenField(
-            label = "Token MCP (wajib, sama dengan yang di klien)",
-            value = mcpToken,
-            onValueChange = onMcpTokenChange,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = { onMcpTokenChange(randomHex(16)) }) {
-                Text("Buat token acak", color = Lime, fontSize = 12.sp)
-            }
-            TextButton(
-                onClick = { clipboard.setText(AnnotatedString(mcpToken)) },
-                enabled = mcpToken.isNotEmpty(),
-            ) {
-                Text("Salin", color = Lime, fontSize = 12.sp)
-            }
-        }
-        TokenField(
-            label = "Token tunnel Cloudflare (kosong = lokal saja)",
-            value = tunnelToken,
-            onValueChange = onTunnelTokenChange,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Autostart setelah boot", color = TextMain, fontSize = 13.sp)
-            Spacer(Modifier.weight(1f))
-            Switch(
-                checked = autostart,
-                onCheckedChange = onAutostartChange,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.Black,
-                    checkedTrackColor = Lime,
-                    uncheckedThumbColor = TextMuted,
-                    uncheckedTrackColor = SurfaceVariant,
-                ),
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Auto-stop", color = TextMain, fontSize = 13.sp)
-            Spacer(Modifier.width(8.dp))
-            OutlinedTextField(
-                value = autoStopMinutes,
-                onValueChange = onAutoStopMinutesChange,
-                modifier = Modifier.width(76.dp),
-                singleLine = true,
-                enabled = autoStop,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                suffix = { Text("mnt", fontSize = 11.sp, color = TextMuted) },
-                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp, color = TextMain),
-                colors = tokenFieldColors(),
-            )
-            Spacer(Modifier.weight(1f))
-            Switch(
-                checked = autoStop,
-                onCheckedChange = onAutoStopChange,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.Black,
-                    checkedTrackColor = Lime,
-                    uncheckedThumbColor = TextMuted,
-                    uncheckedTrackColor = SurfaceVariant,
-                ),
-            )
-        }
-    }
-}
-
-@Composable
-private fun TokenField(label: String, value: String, onValueChange: (String) -> Unit) {
-    var visible by remember { mutableStateOf(false) }
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true,
-        label = { Text(label, fontSize = 11.sp) },
-        visualTransformation = if (visible) {
-            VisualTransformation.None
-        } else {
-            PasswordVisualTransformation()
-        },
-        trailingIcon = {
-            TextButton(onClick = { visible = !visible }) {
-                Text(if (visible) "Sembunyi" else "Lihat", color = Lime, fontSize = 12.sp)
-            }
-        },
-        textStyle = androidx.compose.ui.text.TextStyle(
-            fontSize = 13.sp,
-            color = TextMain,
-            fontFamily = FontFamily.Monospace,
-        ),
-        colors = tokenFieldColors(),
-    )
-}
-
-@Composable
-private fun tokenFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = Lime,
-    unfocusedBorderColor = Border,
-    focusedLabelColor = Lime,
-    unfocusedLabelColor = TextMuted,
-    cursorColor = Lime,
-    focusedContainerColor = Surface,
-    unfocusedContainerColor = Surface,
-    disabledContainerColor = Surface,
-    disabledBorderColor = Border,
-    disabledTextColor = TextMuted,
-)
-
-@Composable
-private fun LogView(lines: List<String>, modifier: Modifier = Modifier) {
-    val listState = rememberLazyListState()
-    LaunchedEffect(lines.size) {
-        if (lines.isNotEmpty()) {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            if (lastVisible >= lines.size - 3) {
-                listState.scrollToItem(lines.size - 1)
-            }
-        }
-    }
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(Surface, RoundedCornerShape(10.dp))
-            .border(1.dp, Border, RoundedCornerShape(10.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-    ) {
-        if (lines.isEmpty()) {
-            Text("Belum ada log. Tekan Start.", color = TextMuted, fontSize = 11.sp)
-        } else {
-            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                items(lines) { line ->
-                    Text(
-                        line,
-                        color = TextMain,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        lineHeight = 14.sp,
-                    )
-                }
-            }
-        }
     }
 }
 

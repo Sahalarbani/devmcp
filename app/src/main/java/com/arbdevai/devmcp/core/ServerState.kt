@@ -42,6 +42,11 @@ object ServerState {
         _status.update(transform)
     }
 
+    /** Kosongkan buffer tampilan log (tombol Bersihkan di tab Log). */
+    fun clearLog() {
+        _logLines.value = emptyList()
+    }
+
     fun log(message: String) {
         val stamp = synchronized(timeFormat) { timeFormat.format(Date()) }
         // Redaksi secret sebelum baris masuk buffer UI / tombol Salin log.
