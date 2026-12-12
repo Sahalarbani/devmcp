@@ -1,0 +1,74 @@
+package com.arbdevai.devmcp.core
+
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Penulis commands.log dengan format identik server Python lama:
+ *   [HH:MM:SS] $ <perintah>
+ *   <output stdout+stderr, dipotong 2000 karakter>
+ *   [exit N]
+ *   ---
+ * dan baris catatan "[HH:MM:SS] <catatan>" untuk exec_bg.
+ * Format ini dibaca parser dorongan log terminal, jangan diubah.
+ */
+class CommandLog(private val baseDir: File) {
+    val logFile: File = File(baseDir, "devbox-mcp/logs/commands.log")
+    val jobsDir: File = File(baseDir, "devbox-mcp/logs/jobs")
+
+    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val stampFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+    private val lock = Any()
+
+    fun ensureExists() {
+        synchronized(lock) {
+            try {
+                logFile.parentFile?.mkdirs()
+                jobsDir.mkdirs()
+                if (!logFile.exists()) {
+                    val stamp = synchronized(stampFormat) { stampFormat.format(Date()) }
+                    logFile.writeText("# devbox-mcp command log — mulai $stamp\n")
+                }
+            } catch (e: Exception) {
+                // Gagal membuat log tidak boleh menggagalkan server.
+            }
+        }
+    }
+
+    fun logCommand(command: String, stdout: String, stderr: String, exitCode: Int) {
+        synchronized(lock) {
+            try {
+                logFile.parentFile?.mkdirs()
+                val ts = synchronized(timeFormat) { timeFormat.format(Date()) }
+                var out = stdout + stderr
+                if (out.length > 2000) {
+                    out = out.substring(0, 2000) + "\n...[dipotong, total ${out.length} karakter]"
+                }
+                val sb = StringBuilder()
+                sb.append("[").append(ts).append("] $ ").append(command).append("\n")
+                sb.append(out)
+                if (out.isNotEmpty() && !out.endsWith("\n")) sb.append("\n")
+                sb.append("[exit ").append(exitCode).append("]\n---\n")
+                logFile.appendText(sb.toString())
+            } catch (e: Exception) {
+                // Gagal nulis log tidak boleh menggagalkan perintah itu sendiri.
+            }
+        }
+        ServerState.log("$ $command  [exit $exitCode]")
+    }
+
+    fun logNote(line: String) {
+        synchronized(lock) {
+            try {
+                logFile.parentFile?.mkdirs()
+                val ts = synchronized(timeFormat) { timeFormat.format(Date()) }
+                logFile.appendText("[$ts] $line\n")
+            } catch (e: Exception) {
+                // abaikan, sama seperti server lama
+            }
+        }
+        ServerState.log(line.lineSequence().firstOrNull() ?: line)
+    }
+}

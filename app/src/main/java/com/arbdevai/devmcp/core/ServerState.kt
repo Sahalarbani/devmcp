@@ -1,0 +1,51 @@
+package com.arbdevai.devmcp.core
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class TunnelState { MATI, MENYAMBUNG, TERSAMBUNG, ERROR }
+
+data class ServerStatus(
+    val running: Boolean = false,
+    val startedAtMs: Long = 0L,
+    val tunnelState: TunnelState = TunnelState.MATI,
+    val tunnelConnections: Int = 0,
+    val rootOk: Boolean? = null,
+    val jobsRunning: Int = 0,
+    val lastError: String? = null,
+)
+
+/**
+ * Keadaan server yang dibaca UI. Service yang menulis, UI yang membaca.
+ * Log UI adalah ring buffer baris berstempel waktu; baris baru ditambahkan
+ * di akhir supaya UI cukup menggambar ulang baris yang berubah.
+ */
+object ServerState {
+    private val _status = MutableStateFlow(ServerStatus())
+    val status: StateFlow<ServerStatus> = _status.asStateFlow()
+
+    private val _logLines = MutableStateFlow<List<String>>(emptyList())
+    val logLines: StateFlow<List<String>> = _logLines.asStateFlow()
+
+    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private const val MAX_LOG_LINES = 300
+
+    fun update(transform: (ServerStatus) -> ServerStatus) {
+        _status.update(transform)
+    }
+
+    fun log(message: String) {
+        val stamp = synchronized(timeFormat) { timeFormat.format(Date()) }
+        val line = "[$stamp] $message"
+        _logLines.update { current ->
+            val next = current + line
+            if (next.size > MAX_LOG_LINES) next.subList(next.size - MAX_LOG_LINES, next.size)
+            else next
+        }
+    }
+}

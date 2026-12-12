@@ -1,5 +1,52 @@
 # DevMCP
 
-Server MCP standalone untuk Android (root), pengganti DevBox MCP yang sebelumnya jalan sebagai Python di chroot DevBox. Protokol, nama tool, dan format respons sama persis dengan server lama, jadi klien `devbox-mcp.py` tetap jalan tanpa perubahan.
+Server MCP standalone untuk Android (root), pengganti DevBox MCP yang
+sebelumnya jalan sebagai Python di chroot DevBox. Protokol, nama tool,
+skema argumen, dan format respons sama persis dengan server lama, jadi
+klien `devbox-mcp.py` tetap jalan tanpa perubahan.
 
-cloudflared terbundel di dalam APK. Server hanya listen di 127.0.0.1:8000 dan diekspos lewat Cloudflare Tunnel; `/mcp` wajib Bearer token.
+## Cara kerja
+
+- Foreground service menjalankan server HTTP MCP di `127.0.0.1:8000`.
+  Server tidak pernah listen di jaringan lokal.
+- `cloudflared` terbundel di dalam APK (`jniLibs/arm64-v8a/libcloudflared.so`)
+  dan mengekspos server lewat Cloudflare Tunnel.
+- `POST /mcp` wajib `Authorization: Bearer <token MCP>`.
+  `GET /health` terbuka (status, version, jumlah tool, info perangkat).
+- Setiap respons memakai header `Connection: close` (fix desync 501
+  cloudflared yang terbukti di server lama).
+- Semua perintah tool jalan sebagai root lewat satu shell `su` persisten.
+- `commands.log` ditulis di `files/devbox-mcp/logs/commands.log` dengan
+  format identik server lama.
+
+## Setting di aplikasi
+
+- **Token MCP** (wajib): token yang sama dengan yang dipakai klien.
+- **Token tunnel Cloudflare**: kosong berarti server hanya lokal.
+- **Autostart setelah boot**: default mati.
+- **Auto-stop**: default mati; bila aktif server mati sendiri setelah
+  durasi yang ditentukan.
+
+Token hanya disimpan privat di aplikasi dan tidak pernah masuk repo.
+
+## Tool
+
+Bagian 1: `exec`, `exec_bg`, `job_status`, `job_kill`, `list_dir`,
+`tail_log`, `logcat`.
+
+Bagian 2 (menyusul): `read_file`, `write_file`, `read_file_chunk`,
+`write_file_chunk`, `screencap`, `input`, `ui_dump`, `app`,
+`screenrecord`, `install_apk`, `wake`.
+
+Shell PTY interaktif dan sshd dibuang permanen.
+
+## Build
+
+Build hanya lewat GitHub Actions (`.github/workflows/build.yml`).
+CI mengunduh binary cloudflared arm64 resmi versi terpin dan
+memverifikasi sha256-nya sebelum membundel ke APK, lalu menandatangani
+APK dengan keystore rilis dari GitHub Secrets.
+
+- Package: `com.arbdevai.devmcp`
+- minSdk 29, hanya arm64-v8a
+- Nama APK: `DevMCP-vX.Y.Z.apk`
