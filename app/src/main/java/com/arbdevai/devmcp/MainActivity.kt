@@ -159,6 +159,16 @@ private fun DevMcpScreen() {
     val logLines by ServerState.logLines.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(Tab.SERVER) }
 
+    // Badge error tab Log (v0.3.2): penanda merah bila ada baris
+    // error baru sejak tab Log terakhir dibuka. Nilai awal = errorSeq
+    // saat layar pertama digambar, jadi baris lama tidak dihitung.
+    val errorSeq by ServerState.errorSeq.collectAsStateWithLifecycle()
+    var seenErrorSeq by remember { mutableLongStateOf(ServerState.errorSeq.value) }
+    LaunchedEffect(tab, errorSeq) {
+        if (tab == Tab.LOG) seenErrorSeq = errorSeq
+    }
+    val logErrorBadge = tab != Tab.LOG && errorSeq > seenErrorSeq
+
     var mcpToken by remember { mutableStateOf(settings.mcpToken) }
     var tunnelToken by remember { mutableStateOf(settings.tunnelToken) }
     var autostart by remember { mutableStateOf(settings.autostart) }
@@ -340,13 +350,13 @@ private fun DevMcpScreen() {
                 }
             }
 
-            TabBar(tab) { tab = it }
+            TabBar(tab, logErrorBadge) { tab = it }
         }
     }
 }
 
 @Composable
-private fun TabBar(current: Tab, onSelect: (Tab) -> Unit) {
+private fun TabBar(current: Tab, logErrorBadge: Boolean, onSelect: (Tab) -> Unit) {
     Column {
         HorizontalDivider(color = Color(0xFF222222))
         Row(modifier = Modifier.fillMaxWidth()) {
@@ -361,12 +371,24 @@ private fun TabBar(current: Tab, onSelect: (Tab) -> Unit) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Icon(
-                        painter = painterResource(item.iconRes),
-                        contentDescription = item.label,
-                        tint = color,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    Box {
+                        Icon(
+                            painter = painterResource(item.iconRes),
+                            contentDescription = item.label,
+                            tint = color,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        if (item == Tab.LOG && logErrorBadge) {
+                            // Titik merah: ada error baru di log sejak
+                            // tab Log terakhir dibuka.
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(9.dp)
+                                    .background(ErrorRed, RoundedCornerShape(50)),
+                            )
+                        }
+                    }
                     Text(item.label, color = color, fontSize = 12.sp)
                 }
             }

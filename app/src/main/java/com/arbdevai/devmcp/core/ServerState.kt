@@ -37,6 +37,16 @@ object ServerState {
     private val _logLines = MutableStateFlow<List<String>>(emptyList())
     val logLines: StateFlow<List<String>> = _logLines.asStateFlow()
 
+    /**
+     * Nomor urut baris error (klasifikasi LogClassifier ERROR) sejak
+     * proses app jalan. UI membandingkannya dengan nilai saat tab Log
+     * terakhir dibuka untuk badge error (v0.3.2); baris sebelum app
+     * dibuka tidak terhitung karena penghitung mulai dari 0 dan
+     * buffer kosong.
+     */
+    private val _errorSeq = MutableStateFlow(0L)
+    val errorSeq: StateFlow<Long> = _errorSeq.asStateFlow()
+
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
     private const val MAX_LOG_LINES = 300
 
@@ -57,6 +67,9 @@ object ServerState {
             val next = current + line
             if (next.size > MAX_LOG_LINES) next.subList(next.size - MAX_LOG_LINES, next.size)
             else next
+        }
+        if (LogClassifier.classify(line) == LogKind.ERROR) {
+            _errorSeq.update { it + 1 }
         }
     }
 }

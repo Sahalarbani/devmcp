@@ -2,6 +2,37 @@
 
 ## Status
 
+- v0.3.2 (vc11): paket "kendali + keandalan" (roadmap disetujui
+  user 2026-12-13; v0.3.1 live + in-app update terbukti jalan).
+  Seksi baru Keamanan di tab Pengaturan, semua persisten + berlaku
+  langsung tanpa restart server (Tools.checkAllowed membaca Settings
+  pada tiap panggilan; SharedPreferences satu proses jadi toggle UI
+  langsung terbaca service). Mode read-only (default OFF): tool
+  pengubah keadaan ditolak error Indonesia jelas — exec, exec_bg,
+  job_kill, write_file, write_file_chunk, input, ui_tap,
+  install_apk, wake on/off (status boleh), app launch
+  (current/list/info boleh); yang tetap boleh list_dir, read_file,
+  read_file_chunk, tail_log, logcat, screencap, screenrecord,
+  ui_dump, ui_find, app current/list/info, job_status, wake status.
+  Badge READ-ONLY kuning jelas di tab Server selama aktif. Toggle
+  tool berbahaya (default ON): Izinkan exec (exec+exec_bg), Izinkan
+  input & ui_tap, Izinkan install_apk; read-only menang atas toggle.
+  Penolakan dicatat commands.log + log UI sebagai peringatan kuning
+  ("peringatan: tool X tidak dijalankan, ..." — teks log sengaja
+  tanpa kata error/ditolak/gagal supaya LogClassifier = WARNING).
+  Rotasi commands.log: batas 2 MB dicek saat Start (ensureExists)
+  dan sebelum tiap penulisan; melewati batas -> arsip satu generasi
+  commands.log.1 (menimpa arsip lama), file baru header sama,
+  baris log UI menyebut rotasi; rename gagal -> file dikosongkan.
+  Badge error tab Log: ServerState.errorSeq menghitung baris
+  LogClassifier ERROR sejak proses jalan; titik merah di ikon tab
+  Log bila ada error baru sejak tab Log terakhir dibuka, hilang
+  saat tab dibuka, baris sebelum app dibuka tidak dihitung.
+  Dua commit: Bagian 1 keamanan CI hijau run 49005727182 (1c53b59),
+  Bagian 2 rotasi+badge = commit Release v0.3.2. Mesin lama tidak
+  berubah selain gerbang di Tools.call. Belum terbukti di HP:
+  read-only menolak exec, toggle mematikan tool, badge error
+  muncul/hilang, rotasi log.
 - v0.3.1 (vc10): paket "kerja agen lebih cepat" (roadmap disetujui
   user 2026-12-13). Tool baru ui_find (query, exact opsional: cari
   node yang text/content-desc/resource-id mengandung query

@@ -31,6 +31,10 @@ class CommandLog(private val baseDir: File) {
             try {
                 logFile.parentFile?.mkdirs()
                 jobsDir.mkdirs()
+                // Rotasi juga dicek saat Start (v0.3.2): file yang
+                // sudah melewati batas dari sesi sebelumnya diarsipkan
+                // sebelum server menerima perintah pertama.
+                rotateIfNeededLocked()
                 if (!logFile.exists()) {
                     val stamp = synchronized(stampFormat) { stampFormat.format(Date()) }
                     logFile.writeText("# devbox-mcp command log — mulai $stamp\n")
@@ -41,6 +45,33 @@ class CommandLog(private val baseDir: File) {
         }
     }
 
+    /**
+     * Rotasi commands.log (v0.3.2): melewati 2 MB, file lama jadi
+     * arsip satu generasi commands.log.1 (menimpa arsip sebelumnya)
+     * dan file baru mulai kosong dengan header yang sama. Dipanggil
+     * saat Start dan sebelum tiap penulisan. Harus di dalam lock.
+     */
+    private fun rotateIfNeededLocked() {
+        try {
+            if (!logFile.exists() || logFile.length() <= MAX_LOG_BYTES) return
+            val archive = File(logFile.parentFile, "commands.log.1")
+            if (archive.exists()) archive.delete()
+            val renamed = logFile.renameTo(archive)
+            if (!renamed) {
+                // Rename gagal (mis. file dikunci proses lain):
+                // kosongkan saja supaya log tidak tumbuh tanpa batas.
+                logFile.writeText("")
+            }
+            val stamp = synchronized(stampFormat) { stampFormat.format(Date()) }
+            logFile.writeText("# devbox-mcp command log — mulai $stamp\n")
+            ServerState.log(
+                "commands.log dirotasi ke commands.log.1 (melewati 2 MB)"
+            )
+        } catch (e: Exception) {
+            // Rotasi gagal tidak boleh menggagalkan perintah/server.
+        }
+    }
+
     fun logCommand(command: String, stdout: String, stderr: String, exitCode: Int) {
         // Redaksi secret sebelum disimpan ke commands.log (file ini
         // didorong ke tab Terminal space Kesehatan).
@@ -48,6 +79,7 @@ class CommandLog(private val baseDir: File) {
         synchronized(lock) {
             try {
                 logFile.parentFile?.mkdirs()
+                rotateIfNeededLocked()
                 val ts = synchronized(timeFormat) { timeFormat.format(Date()) }
                 var out = SecretRedactor.redact(stdout + stderr)
                 if (out.length > 2000) {
@@ -71,6 +103,7 @@ class CommandLog(private val baseDir: File) {
         synchronized(lock) {
             try {
                 logFile.parentFile?.mkdirs()
+                rotateIfNeededLocked()
                 val ts = synchronized(timeFormat) { timeFormat.format(Date()) }
                 logFile.appendText("[$ts] $safeLine\n")
             } catch (e: Exception) {
@@ -78,5 +111,10 @@ class CommandLog(private val baseDir: File) {
             }
         }
         ServerState.log(safeLine.lineSequence().firstOrNull() ?: safeLine)
+    }
+
+    companion object {
+        /** Batas rotasi commands.log: 2 MB, arsip satu generasi. */
+        const val MAX_LOG_BYTES = 2L * 1024 * 1024
     }
 }
