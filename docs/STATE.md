@@ -2,6 +2,50 @@
 
 ## Status
 
+- v0.3.4 (vc13): paket "keandalan + UX" + dua perbaikan tes live
+  v0.3.3. Process top cepat: versi lama loop shell per proses
+  (cat+tr+echo, 3 fork x ~600 proses x 2 snapshot) TIMEOUT 30 detik
+  di Helio G35; sekarang satu cat glob stat /proc per snapshot
+  (glob diekspansi shell, satu proses membaca semua file stat),
+  nama cmdline hanya untuk kandidat teratas yang ditampilkan
+  (maks limit), timeout turun ke 15 detik. Clipboard jujur: tes
+  live membuktikan set dari background tidak tembus di LineageOS 21
+  walau appop allow (verified:false, get kosong), jadi set yang
+  baca baliknya tidak cocok (termasuk null) sekarang ERROR jelas
+  berbahasa Indonesia (buka DevMCP ke depan layar), bukan sukses
+  tidak terverifikasi; get kosong menyertakan field note bahwa
+  kosong dari background bisa berarti dibatasi. Jalur
+  ClipboardManager dipertahankan (berfungsi saat foreground).
+  Watchdog tunnel: thread cek tiap 15 detik, cloudflared hidup tapi
+  0 koneksi >90 detik sejak launch/terakhir tersambung -> proses
+  dimatikan, watch() restart dengan backoff 5/10/15/20/25 detik
+  (batas 5 percobaan, reset saat tersambung); tunnel sehat tidak
+  disentuh. Notifikasi sistem tunnel putus/tersambung lagi (channel
+  devmcp_tunnel, hanya transisi sesudah pernah tersambung,
+  Start/Stop manual tidak dinotifikasi, toggle Pengaturan > Perilaku
+  default ON). Crash report lokal: uncaught exception handler
+  (MainActivity + service) menulis stack trace+waktu+versi ke
+  folder kerja crashes/crash-<stamp>.txt (fallback filesDir),
+  handler lama tetap dipanggil, Start berikutnya menyebut crash
+  report baru di log sekali; tidak mengirim ke mana pun.
+  Peringatan baterai: receiver ACTION_BATTERY_CHANGED di service,
+  baris Baterai di tab Server (kuning "rendah" bila <=20% tidak
+  dicas), health battery_warning + tool_calls_today, log peringatan
+  sekali per melewati ambang. Statistik tab Server sebaris:
+  perintah tool hari ini (Settings tanggal+hitungan, reset harian,
+  termasuk yang ditolak gerbang), uptime tunnel
+  (tunnelConnectedSinceMs), job jalan. Daftar job background di
+  tab Server (maks 8, jalan dulu lalu terbaru, perintah+status,
+  tombol Stop untuk yang jalan lewat DevMcpService.killJob);
+  JobManager mempublikasikan snapshot ke ServerState dan membuang
+  job selesai lama dari memori. Tab Server kini bisa di-scroll.
+  Gerbang read-only/toggle tidak berubah. Commit: Bagian 1
+  perbaikan process+clipboard CI MERAH run 49018725361 (KDoc
+  mengandung penutup komentar), fix masuk Bagian 2.
+  Belum terbukti di HP: process top <5 detik, clipboard set error
+  jujur dari background + sukses saat foreground, watchdog restart
+  zombie, notifikasi putus/nyambung, crash report tertulis,
+  peringatan baterai, statistik + daftar job + Stop dari UI.
 - v0.3.3 (vc12): paket "tool kerja lanjutan" (roadmap user;
   v0.3.2 live, read-only terbukti). Empat tool baru, total 24 tool.
   clipboard (get/set): Android 10+ membatasi akses clipboard dari

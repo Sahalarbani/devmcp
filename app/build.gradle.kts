@@ -13,8 +13,8 @@ android {
         applicationId = "com.arbdevai.devmcp"
         minSdk = 29
         targetSdk = 34
-        versionCode = 12
-        versionName = "0.3.3"
+        versionCode = 13
+        versionName = "0.3.4"
 
         // Hanya arm64-v8a: binary cloudflared yang dibundel arm64,
         // HP target (Redmi 9C) arm64.
