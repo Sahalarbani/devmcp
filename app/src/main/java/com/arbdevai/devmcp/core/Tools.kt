@@ -17,9 +17,11 @@ import org.xmlpull.v1.XmlPullParser
  * Registry tool MCP. Nama, skema argumen, dan format respons sama
  * persis dengan server Python lama (mcp_server.py) supaya klien
  * devbox-mcp.py tetap jalan tanpa perubahan. Shell PTY
- * (shell_start/send/read/kill) dibuang permanen; 18 tool sisanya ada.
- * Tool Android (screencap/input/ui_dump/app/screenrecord/install_apk/
- * wake) jalan lewat root shell native, bukan chroot lagi.
+ * (shell_start/send/read/kill) dibuang permanen. Tool Android
+ * (screencap/input/ui_dump/ui_find/ui_tap/app/screenrecord/
+ * install_apk/wake) jalan lewat root shell native, bukan chroot lagi.
+ * v0.3.1: ui_find + ui_tap (total 20 tool), screencap kompres,
+ * app list/info.
  */
 class Tools(
     private val baseDir: File,
@@ -203,6 +205,33 @@ class Tools(
                 required = emptyList(),
             ),
             handler = ::toolUiDump,
+        ),
+        ToolDef(
+            name = "ui_find",
+            description = "Cari elemen layar saat ini by teks (uiautomator dump, read-only). Cocokkan query ke text/content-desc/resource-id (mengandung, case-insensitive; exact=true berarti sama persis). Kembalikan kandidat ringkas (text, resource-id, content-desc, class, clickable, bounds, center) tanpa XML mentah. Tidak ketemu = daftar kosong, bukan error.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "query" to prop("string", "Teks yang dicari di text/content-desc/resource-id"),
+                    "exact" to prop("boolean", "true = sama persis (case-sensitive), default false"),
+                ),
+                required = listOf("query"),
+            ),
+            handler = ::toolUiFind,
+        ),
+        ToolDef(
+            name = "ui_tap",
+            description = "Tap elemen layar by teks/resource-id/content-desc (salah satu argumen). Cari node seperti ui_find lalu tap center-nya. Kandidat banyak tanpa index = error berisi daftar kandidat; pakai index (0-based) untuk memilih. Tidak ketemu = error jelas.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "text" to prop("string", "Cari di atribut text"),
+                    "resource_id" to prop("string", "Cari di atribut resource-id"),
+                    "content_desc" to prop("string", "Cari di atribut content-desc"),
+                    "exact" to prop("boolean", "true = sama persis (case-sensitive), default false"),
+                    "index" to prop("integer", "Pilih kandidat ke-index (0-based) bila hasil lebih dari satu"),
+                ),
+                required = emptyList(),
+            ),
+            handler = ::toolUiTap,
         ),
         ToolDef(
             name = "app",
@@ -591,7 +620,38 @@ class Tools(
             .put("stderr", truncate(result.stderr))
     }
 
-    private fun toolUiDump(args: JSONObject): JSONObject {
+    /** Satu node hierarchy UI hasil parse uiautomator dump. */
+    private class UiNode(
+        val text: String,
+        val resourceId: String,
+        val contentDesc: String,
+        val className: String,
+        val clickable: Boolean,
+        val parentClickable: Boolean,
+        val bounds: String,
+        val center: IntArray?,
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("text", text)
+            .put("resource-id", resourceId)
+            .put("content-desc", contentDesc)
+            .put("class", className)
+            .put("clickable", clickable)
+            .put("parent_clickable", parentClickable)
+            .put("bounds", bounds)
+            .put(
+                "center",
+                if (center != null) JSONArray(listOf(center[0], center[1]))
+                else JSONObject.NULL,
+            )
+    }
+
+    /**
+     * Jalankan uiautomator dump lewat root shell dan kembalikan XML
+     * hierarchy bersih. Jalur ini yang terbukti di HP user (fix
+     * v0.2.4); dipakai ui_dump, ui_find, dan ui_tap.
+     */
+    private fun dumpHierarchyXml(): String {
         val tmp = "/data/local/tmp/mcp-uidump-${randomHex(4)}.xml"
         val errTmp = "$tmp.err"
         // Environment Android lengkap dipanen dari /proc/1/environ seperti
@@ -632,44 +692,44 @@ class Tools(
         // teks dump bisa saja masih mengandung preamble non-XML (output
         // uiautomator di ROM tertentu / isi file dump). Ekstrak substring
         // XML-nya saja sebelum diparse, disimpan, dan dikembalikan.
-        val xmlText = extractHierarchyXml(rawText) ?: throw ToolException(
+        return extractHierarchyXml(rawText) ?: throw ToolException(
             "XML hierarchy tidak ditemukan di output uiautomator dump " +
                 "(${rawText.length} byte). Awal output: ${dumpSnippet(rawText)}"
         )
-        var nodeCount = 0
-        val clickable = JSONArray()
+    }
+
+    /** Parse semua node hierarchy; parent_clickable dari tumpukan kedalaman. */
+    private fun parseUiNodes(xmlText: String): List<UiNode> {
+        val nodes = mutableListOf<UiNode>()
+        // Tumpukan clickable per kedalaman node yang sedang terbuka.
+        val stack = mutableListOf<Boolean>()
         try {
             val parser = Xml.newPullParser()
             parser.setInput(StringReader(xmlText))
             var event = parser.eventType
             while (event != XmlPullParser.END_DOCUMENT) {
                 if (event == XmlPullParser.START_TAG && parser.name == "node") {
-                    nodeCount++
-                    if (parser.getAttributeValue(null, "clickable") == "true" &&
-                        clickable.length() < 100
-                    ) {
-                        val bounds = parser.getAttributeValue(null, "bounds") ?: ""
-                        val parsed = parseBounds(bounds)
-                        val center: Any = if (parsed != null) {
-                            JSONArray(
-                                listOf(
-                                    (parsed[0] + parsed[2]) / 2,
-                                    (parsed[1] + parsed[3]) / 2,
-                                )
-                            )
+                    val clickable =
+                        parser.getAttributeValue(null, "clickable") == "true"
+                    val bounds = parser.getAttributeValue(null, "bounds") ?: ""
+                    val parsed = parseBounds(bounds)
+                    nodes += UiNode(
+                        text = parser.getAttributeValue(null, "text") ?: "",
+                        resourceId = parser.getAttributeValue(null, "resource-id") ?: "",
+                        contentDesc = parser.getAttributeValue(null, "content-desc") ?: "",
+                        className = parser.getAttributeValue(null, "class") ?: "",
+                        clickable = clickable,
+                        parentClickable = stack.any { it },
+                        bounds = bounds,
+                        center = if (parsed != null) {
+                            intArrayOf((parsed[0] + parsed[2]) / 2, (parsed[1] + parsed[3]) / 2)
                         } else {
-                            JSONObject.NULL
-                        }
-                        clickable.put(
-                            JSONObject()
-                                .put("text", parser.getAttributeValue(null, "text") ?: "")
-                                .put("resource-id", parser.getAttributeValue(null, "resource-id") ?: "")
-                                .put("class", parser.getAttributeValue(null, "class") ?: "")
-                                .put("content-desc", parser.getAttributeValue(null, "content-desc") ?: "")
-                                .put("bounds", bounds)
-                                .put("center", center)
-                        )
-                    }
+                            null
+                        },
+                    )
+                    stack += clickable
+                } else if (event == XmlPullParser.END_TAG && parser.name == "node") {
+                    if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
                 }
                 event = parser.next()
             }
@@ -679,19 +739,171 @@ class Tools(
                     "Awal XML: ${dumpSnippet(xmlText)}"
             )
         }
+        return nodes
+    }
+
+    private fun toolUiDump(args: JSONObject): JSONObject {
+        val xmlText = dumpHierarchyXml()
+        val nodes = parseUiNodes(xmlText)
+        val clickable = JSONArray()
+        for (node in nodes) {
+            if (node.clickable && clickable.length() < 100) {
+                clickable.put(
+                    JSONObject()
+                        .put("text", node.text)
+                        .put("resource-id", node.resourceId)
+                        .put("class", node.className)
+                        .put("content-desc", node.contentDesc)
+                        .put("bounds", node.bounds)
+                        .put(
+                            "center",
+                            if (node.center != null) {
+                                JSONArray(listOf(node.center[0], node.center[1]))
+                            } else {
+                                JSONObject.NULL
+                            },
+                        )
+                )
+            }
+        }
         val dest = resolve("ui_dumps/ui-${stamp()}-${randomHex(3)}.xml")
         dest.parentFile?.mkdirs()
         dest.writeText(xmlText)
         commandLog.logNote(
             "ui_dump -> ${dest.absolutePath} (${xmlText.length} byte, " +
-                "$nodeCount node, ${clickable.length()} clickable)"
+                "${nodes.size} node, ${clickable.length()} clickable)"
         )
         return JSONObject()
             .put("path", dest.absolutePath)
             .put("size", xmlText.length)
-            .put("nodes", nodeCount)
+            .put("nodes", nodes.size)
             .put("clickable", clickable)
             .put("xml", truncate(xmlText))
+    }
+
+    private fun boolArg(args: JSONObject, name: String, default: Boolean): Boolean {
+        if (!args.has(name) || args.isNull(name)) return default
+        return args.opt(name) as? Boolean
+            ?: throw ToolException("$name harus boolean")
+    }
+
+    private fun uiMatches(value: String, query: String, exact: Boolean): Boolean =
+        if (exact) value == query else value.contains(query, ignoreCase = true)
+
+    private fun toolUiFind(args: JSONObject): JSONObject {
+        val query = (args.opt("query") as? String)?.takeIf { it.isNotEmpty() }
+            ?: throw ToolException("query harus string tidak kosong")
+        val exact = boolArg(args, "exact", false)
+        val nodes = parseUiNodes(dumpHierarchyXml())
+        val found = nodes.filter { node ->
+            uiMatches(node.text, query, exact) ||
+                uiMatches(node.contentDesc, query, exact) ||
+                uiMatches(node.resourceId, query, exact)
+        }
+        val candidates = JSONArray()
+        for (node in found.take(50)) candidates.put(node.toJson())
+        commandLog.logNote(
+            "ui_find \"$query\"${if (exact) " (exact)" else ""} -> ${found.size} kandidat"
+        )
+        return JSONObject()
+            .put("query", query)
+            .put("exact", exact)
+            .put("count", found.size)
+            .put("candidates", candidates)
+            .put(
+                "message",
+                when {
+                    found.isEmpty() -> "tidak ada elemen yang cocok dengan \"$query\""
+                    found.size > 50 -> "menampilkan 50 dari ${found.size} kandidat"
+                    else -> "${found.size} elemen cocok"
+                },
+            )
+    }
+
+    private fun toolUiTap(args: JSONObject): JSONObject {
+        val fields = listOf(
+            "text" to "text",
+            "resource_id" to "resource-id",
+            "content_desc" to "content-desc",
+        ).filter { (arg, _) ->
+            val v = args.opt(arg)
+            v is String && v.isNotEmpty()
+        }
+        if (fields.size != 1) {
+            throw ToolException(
+                "isi tepat satu dari: text, resource_id, content_desc"
+            )
+        }
+        val (argName, fieldName) = fields.first()
+        val query = args.optString(argName)
+        val exact = boolArg(args, "exact", false)
+        val index = if (args.has("index") && !args.isNull("index")) {
+            intArgStrict(args, "index")
+        } else {
+            null
+        }
+        val nodes = parseUiNodes(dumpHierarchyXml())
+        val found = nodes.filter { node ->
+            val value = when (argName) {
+                "text" -> node.text
+                "resource_id" -> node.resourceId
+                else -> node.contentDesc
+            }
+            uiMatches(value, query, exact)
+        }
+        if (found.isEmpty()) {
+            throw ToolException(
+                "tidak ada elemen dengan $fieldName " +
+                    (if (exact) "sama persis" else "mengandung") + " \"$query\""
+            )
+        }
+        if (found.size > 1 && index == null) {
+            val list = found.take(20).mapIndexed { i, node ->
+                "[$i] text=\"${node.text}\" resource-id=\"${node.resourceId}\" " +
+                    "content-desc=\"${node.contentDesc}\" bounds=${node.bounds}"
+            }.joinToString("; ")
+            throw ToolException(
+                "${found.size} kandidat cocok dengan $fieldName \"$query\"; " +
+                    "ulangi dengan index untuk memilih. Kandidat: $list"
+            )
+        }
+        val chosenIndex = index ?: 0
+        if (chosenIndex < 0 || chosenIndex >= found.size) {
+            throw ToolException(
+                "index $chosenIndex di luar jangkauan (kandidat ${found.size}, 0..${found.size - 1})"
+            )
+        }
+        val node = found[chosenIndex]
+        val center = node.center
+            ?: throw ToolException(
+                "elemen terpilih tidak punya bounds valid: ${node.bounds}"
+            )
+        val result = androidCmd(
+            listOf("input", "tap", center[0].toString(), center[1].toString()), 15
+        )
+        val note = when {
+            node.clickable -> "elemen clickable"
+            node.parentClickable ->
+                "elemen tidak clickable, parent-nya clickable; tap koordinat center elemen"
+            else -> "elemen dan parent tidak clickable; tap koordinat center elemen"
+        }
+        commandLog.logNote(
+            "ui_tap $fieldName=\"$query\" index=$chosenIndex -> " +
+                "tap (${center[0]},${center[1]}) exit ${result.exitCode}"
+        )
+        if (result.exitCode != 0) {
+            throw ToolException(
+                "input tap gagal (exit ${result.exitCode}): ${result.stderr.trim()}"
+            )
+        }
+        return JSONObject()
+            .put("tapped", node.toJson())
+            .put("index", chosenIndex)
+            .put("candidates", found.size)
+            .put("x", center[0])
+            .put("y", center[1])
+            .put("note", note)
+            .put("exit_code", result.exitCode)
     }
 
     /**
