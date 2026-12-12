@@ -21,6 +21,8 @@ data class ServerStatus(
     // Folder kerja aktif (diisi service saat Start): /sdcard/DevMCP
     // bila izin akses semua file diberikan, filesDir bila fallback.
     val workDirPath: String = "",
+    // Port aktif server (diisi service saat Start dari Settings.port).
+    val port: Int = Settings.DEFAULT_PORT,
 )
 
 /**

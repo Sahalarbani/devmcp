@@ -7,7 +7,7 @@ klien `devbox-mcp.py` tetap jalan tanpa perubahan.
 
 ## Cara kerja
 
-- Foreground service menjalankan server HTTP MCP di `127.0.0.1:8000`.
+- Foreground service menjalankan server HTTP MCP di `127.0.0.1:24711 (default, bisa diganti di tab Pengaturan)`.
   Server tidak pernah listen di jaringan lokal.
 - `cloudflared` terbundel di dalam APK (`jniLibs/arm64-v8a/libcloudflared.so`)
   dan mengekspos server lewat Cloudflare Tunnel.

@@ -51,8 +51,23 @@ class Settings(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_CHECK_UPDATE, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATE, value).apply()
 
+    /**
+     * Port server MCP lokal (bind 127.0.0.1 saja). Default 24711:
+     * tidak terdaftar layanan populer dan di bawah rentang ephemeral
+     * Linux (32768+) jadi tidak rebutan port keluar — 8000 terlalu
+     * pasaran dan rawan bentrok. Berlaku pada Start berikutnya.
+     * Instalasi lama yang update ikut pindah ke default ini karena
+     * belum ada nilai tersimpan.
+     */
+    var port: Int
+        get() = prefs.getInt(KEY_PORT, DEFAULT_PORT)
+        set(value) = prefs.edit()
+            .putInt(KEY_PORT, value.coerceIn(MIN_PORT, MAX_PORT)).apply()
+
     companion object {
-        const val PORT = 8000
+        const val DEFAULT_PORT = 24711
+        const val MIN_PORT = 1024
+        const val MAX_PORT = 65535
         private const val KEY_MCP_TOKEN = "mcp_token"
         private const val KEY_TUNNEL_TOKEN = "tunnel_token"
         private const val KEY_AUTOSTART = "autostart"
@@ -61,5 +76,6 @@ class Settings(context: Context) {
         private const val KEY_BATTERY_ASKED = "battery_asked"
         private const val KEY_STORAGE_ASKED = "storage_asked"
         private const val KEY_AUTO_CHECK_UPDATE = "auto_check_update"
+        private const val KEY_PORT = "port"
     }
 }

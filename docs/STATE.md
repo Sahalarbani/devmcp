@@ -35,6 +35,19 @@
   Dua commit: Bagian 1 tab+log CI hijau run 49000573396 (c78090d),
   Bagian 2 pengaturan+update = commit Release v0.3.0. Mesin tidak
   berubah: server, tunnel, 18 tool, folder kerja, redaksi secret.
+  Port server pindah 8000 -> 24711 (permintaan user: 8000 terlalu
+  pasaran/rawan bentrok; 24711 tidak terdaftar layanan populer, di
+  bawah ephemeral Linux 32768+), bisa diganti di Pengaturan >
+  Perilaku (validasi 1024-65535, persisten, berlaku Start
+  berikutnya, keterangan di UI bila server jalan). Tab Server
+  menampilkan alamat aktif sebenarnya. Bind gagal (port dipakai
+  aplikasi lain) = failStart pesan jelas menyebut port + saran
+  ganti port, tanpa restart loop. Instalasi lama ikut pindah ke
+  24711 (belum ada nilai tersimpan). PENTING: ingress tunnel di
+  dashboard Cloudflare harus diganti user sekali dari
+  http://localhost:8000 ke http://localhost:24711, kalau tidak
+  tunnel 502. Klien agen tidak berubah (tetap
+  devbox.sahalarbani.my.id); health + protokol MCP tidak berubah.
   Belum terbukti di HP: pindah tab, warna log live, cek update,
   alur install dari dalam app. v0.3.0 install manual terakhir bila
   in-app update terbukti di rilis berikutnya.

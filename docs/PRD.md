@@ -24,7 +24,7 @@ Start/Stop, tidak tergantung aplikasi DevBox, lebih ringan.
   Auto-stop timer: setting, default mati.
 - Protokol + nama tool + skema argumen + format respons sama persis
   dengan `mcp_server.py` lama; klien `devbox-mcp.py` tanpa perubahan.
-- Server hanya listen 127.0.0.1:8000. `/mcp` wajib Bearer token.
+- Server hanya listen 127.0.0.1:24711 (default, bisa diganti di tab Pengaturan). `/mcp` wajib Bearer token.
   `/health` terbuka. Setiap respons `Connection: close`.
 - `commands.log` format identik server lama.
 - Token dimasukkan lewat UI, disimpan privat, tidak di-hardcode.

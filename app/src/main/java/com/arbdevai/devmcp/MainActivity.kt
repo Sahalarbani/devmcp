@@ -165,6 +165,7 @@ private fun DevMcpScreen() {
     var autoStop by remember { mutableStateOf(settings.autoStopEnabled) }
     var autoStopMinutes by remember { mutableStateOf(settings.autoStopMinutes.toString()) }
     var autoCheckUpdate by remember { mutableStateOf(settings.autoCheckUpdate) }
+    var portText by remember { mutableStateOf(settings.port.toString()) }
 
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -270,6 +271,17 @@ private fun DevMcpScreen() {
                         onAutoCheckUpdateChange = { value ->
                             autoCheckUpdate = value
                             settings.autoCheckUpdate = value
+                        },
+                        serverRunning = status.running,
+                        activePort = status.port,
+                        portText = portText,
+                        onPortTextChange = { value ->
+                            portText = value.filter { c -> c.isDigit() }.take(5)
+                            portText.toIntOrNull()?.let { port ->
+                                if (port in Settings.MIN_PORT..Settings.MAX_PORT) {
+                                    settings.port = port
+                                }
+                            }
                         },
                         workDirPath = status.workDirPath.ifEmpty { DevMcpService.WORK_DIR_PATH },
                         mcpToken = mcpToken,
@@ -426,7 +438,7 @@ private fun StatusCard(status: com.arbdevai.devmcp.core.ServerStatus) {
     CardBox {
         StatusRow(
             "Server MCP",
-            if (status.running) "jalan di 127.0.0.1:${Settings.PORT}" else "mati",
+            if (status.running) "jalan di 127.0.0.1:${status.port}" else "mati",
         )
         StatusRow("Umur proses", uptime)
         StatusRow("Tunnel", tunnelText, tunnelColor)
@@ -642,6 +654,10 @@ private fun SettingsTab(
     installGranted: Boolean,
     autoCheckUpdate: Boolean,
     onAutoCheckUpdateChange: (Boolean) -> Unit,
+    serverRunning: Boolean,
+    activePort: Int,
+    portText: String,
+    onPortTextChange: (String) -> Unit,
     workDirPath: String,
     mcpToken: String,
     onMcpTokenChange: (String) -> Unit,
@@ -762,6 +778,45 @@ private fun SettingsTab(
                     modifier = Modifier.clickable { openWorkFolder(context, workDirPath) },
                 )
             }
+            HorizontalDivider(color = DividerColor)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Port server", color = TextMain, fontSize = 14.sp)
+                Spacer(Modifier.weight(1f))
+                OutlinedTextField(
+                    value = portText,
+                    onValueChange = onPortTextChange,
+                    modifier = Modifier.width(96.dp),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp, color = TextMain),
+                    colors = tokenFieldColors(),
+                )
+            }
+            val portValue = portText.toIntOrNull()
+            val portValid = portValue != null &&
+                portValue in Settings.MIN_PORT..Settings.MAX_PORT
+            Text(
+                when {
+                    !portValid ->
+                        "Port harus ${Settings.MIN_PORT}-${Settings.MAX_PORT}. " +
+                            "Default ${Settings.DEFAULT_PORT}."
+                    serverRunning ->
+                        "Berlaku saat Start berikutnya " +
+                            "(sekarang jalan di 127.0.0.1:$activePort). " +
+                            "Ingress tunnel harus menunjuk port yang sama."
+                    else ->
+                        "Server bind 127.0.0.1:$portValue. " +
+                            "Ingress tunnel harus menunjuk port yang sama."
+                },
+                color = if (portValid) TextMuted else ErrorRed,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
         }
         Spacer(Modifier.height(8.dp))
     }

@@ -37,7 +37,7 @@ import kotlinx.coroutines.launch
 /**
  * Foreground service yang memegang server MCP + tunnel cloudflared.
  * Start: cek token, cek root (prompt Magisk), nyalakan HTTP server di
- * 127.0.0.1:8000, lalu tunnel bila token tunnel terisi.
+ * 127.0.0.1:24711 (default, bisa diganti di Pengaturan), lalu tunnel bila token tunnel terisi.
  * Stop: matikan tunnel, server, shell root, dan semua background job.
  */
 class DevMcpService : Service() {
@@ -111,19 +111,30 @@ class DevMcpService : Service() {
                 val shell = RootShell(cacheDir, baseDir)
                 val jobs = JobManager(cacheDir, commandLog)
                 val tools = Tools(baseDir, shell, jobs, commandLog)
+                val port = settings.port
                 val server = McpHttpServer(
                     context = this@DevMcpService,
-                    port = Settings.PORT,
+                    port = port,
                     tokenProvider = { settings.mcpToken },
                     tools = tools,
                     jobManager = jobs,
                 )
                 try {
                     server.start()
+                } catch (e: java.net.BindException) {
+                    // Port dipakai aplikasi lain: gagal bersih dengan
+                    // pesan jelas, tanpa restart loop.
+                    failStart(
+                        "Gagal membuka port $port: port sedang dipakai " +
+                            "aplikasi lain. Ganti port server di tab " +
+                            "Pengaturan (seksi Perilaku), lalu Start lagi."
+                    )
+                    return@launch
                 } catch (e: Exception) {
                     failStart(
-                        "Gagal membuka port ${Settings.PORT}: ${e.message}. " +
-                            "Mungkin server lama (DevBox) masih jalan; matikan dulu."
+                        "Gagal membuka port $port: ${e.message}. " +
+                            "Coba ganti port server di tab Pengaturan " +
+                            "(seksi Perilaku), lalu Start lagi."
                     )
                     return@launch
                 }
@@ -137,9 +148,10 @@ class DevMcpService : Service() {
                         startedAtMs = System.currentTimeMillis(),
                         lastError = null,
                         jobsRunning = 0,
+                        port = port,
                     )
                 }
-                ServerState.log("server MCP jalan di 127.0.0.1:${Settings.PORT} (${tools.registry.size} tool)")
+                ServerState.log("server MCP jalan di 127.0.0.1:$port (${tools.registry.size} tool)")
                 val tunnelToken = settings.tunnelToken
                 if (tunnelToken.isNotEmpty()) {
                     val tunnel = TunnelManager(this@DevMcpService)
@@ -347,10 +359,10 @@ class DevMcpService : Service() {
     private fun updateNotification() {
         val status = ServerState.status.value
         val text = when (status.tunnelState) {
-            TunnelState.TERSAMBUNG -> "MCP :${Settings.PORT} - tunnel tersambung (${status.tunnelConnections})"
-            TunnelState.MENYAMBUNG -> "MCP :${Settings.PORT} - tunnel menyambung..."
-            TunnelState.ERROR -> "MCP :${Settings.PORT} - tunnel error"
-            TunnelState.MATI -> "MCP :${Settings.PORT} - tunnel mati (lokal saja)"
+            TunnelState.TERSAMBUNG -> "MCP :${status.port} - tunnel tersambung (${status.tunnelConnections})"
+            TunnelState.MENYAMBUNG -> "MCP :${status.port} - tunnel menyambung..."
+            TunnelState.ERROR -> "MCP :${status.port} - tunnel error"
+            TunnelState.MATI -> "MCP :${status.port} - tunnel mati (lokal saja)"
         }
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(NOTIFICATION_ID, buildNotification(text))
