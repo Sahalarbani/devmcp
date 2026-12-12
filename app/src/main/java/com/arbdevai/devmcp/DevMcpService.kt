@@ -93,6 +93,7 @@ class DevMcpService : Service() {
         super.onCreate()
         CrashReporter.install(this)
         settings = Settings(this)
+        instance = this
         createNotificationChannel()
         registerReceiver(
             batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED)
@@ -102,17 +103,41 @@ class DevMcpService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        return when (intent?.action) {
             ACTION_STOP -> {
+                // Stop manual user: was_running dimatikan, service
+                // tidak boleh bangkit sendiri sesudah ini.
+                settings.wasRunning = false
                 stopEverything("dihentikan user")
                 stopSelf()
+                START_NOT_STICKY
             }
-            else -> startEverything()
+            ACTION_START -> {
+                startEverything()
+                START_STICKY
+            }
+            else -> {
+                // Intent null/kosong = service dihidupkan lagi oleh
+                // sistem (START_STICKY) sesudah proses dibunuh.
+                // Auto-restart hanya bila server memang sedang jalan
+                // menurut niat user (was_running).
+                if (settings.wasRunning) {
+                    ServerState.log(
+                        "service hidup lagi sesudah dibunuh sistem; " +
+                            "server + tunnel dinyalakan kembali sendiri"
+                    )
+                    startEverything()
+                    START_STICKY
+                } else {
+                    stopSelf()
+                    START_NOT_STICKY
+                }
+            }
         }
-        return START_STICKY
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         try {
             unregisterReceiver(batteryReceiver)
         } catch (e: Exception) {
@@ -192,6 +217,9 @@ class DevMcpService : Service() {
                 jobManager = jobs
                 activeJobManager = jobs
                 httpServer = server
+                // Niat user: server jalan. Bila proses dibunuh sistem,
+                // service yang hidup lagi menyalakan ulang (v0.4.1).
+                settings.wasRunning = true
                 acquireWakeLock()
                 ServerState.update {
                     it.copy(
@@ -319,6 +347,8 @@ class DevMcpService : Service() {
     }
 
     private fun failStart(message: String) {
+        // Start gagal bukan niat jalan: jangan auto-restart.
+        settings.wasRunning = false
         ServerState.update { it.copy(running = false, lastError = message) }
         ServerState.log("GAGAL Start: $message")
         mainHandler.post {
@@ -339,10 +369,7 @@ class DevMcpService : Service() {
         activeJobManager = null
         rootShell?.shutdown()
         rootShell = null
-        wakeLock?.let {
-            if (it.isHeld) it.release()
-        }
-        wakeLock = null
+        releaseWakeLock()
         if (ServerState.status.value.running) {
             ServerState.log("server berhenti ($reason)")
         }
@@ -362,6 +389,8 @@ class DevMcpService : Service() {
         val minutes = settings.autoStopMinutes
         val runnable = Runnable {
             ServerState.log("auto-stop setelah $minutes menit")
+            // Auto-stop adalah berhenti yang disengaja: tidak bangkit lagi.
+            settings.wasRunning = false
             stopEverything("auto-stop")
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -371,15 +400,46 @@ class DevMcpService : Service() {
         ServerState.log("auto-stop aktif: mati sendiri setelah $minutes menit")
     }
 
+    /**
+     * Wake lock opsional (v0.4.1): hanya diambil bila toggle
+     * "Jaga CPU tetap bangun" ON. Default OFF supaya baterai tidak
+     * terkuras; foreground service + tunnel tetap jalan tanpanya,
+     * CPU hanya boleh tidur dalam saat layar mati.
+     */
     private fun acquireWakeLock() {
+        if (!settings.wakeLockEnabled) return
+        if (wakeLock?.isHeld == true) return
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "devmcp:server").apply {
                 setReferenceCounted(false)
                 acquire()
             }
+            ServerState.log("wake lock diambil: CPU dijaga tetap bangun selama server jalan")
         } catch (e: Exception) {
             ServerState.log("wakelock gagal: ${e.message}")
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            wakeLock?.let {
+                if (it.isHeld) it.release()
+            }
+        } catch (e: Exception) {
+            // wake lock sudah lepas
+        }
+        wakeLock = null
+    }
+
+    /** Toggle wake lock diubah UI saat server jalan: berlaku langsung. */
+    private fun applyWakeLockSetting() {
+        if (!ServerState.status.value.running) return
+        if (settings.wakeLockEnabled) {
+            acquireWakeLock()
+        } else {
+            releaseWakeLock()
+            ServerState.log("wake lock dilepas: CPU boleh tidur dalam")
         }
     }
 
@@ -466,6 +526,14 @@ class DevMcpService : Service() {
         @Volatile
         var activeJobManager: JobManager? = null
             private set
+
+        @Volatile
+        private var instance: DevMcpService? = null
+
+        /** Terapkan toggle wake lock ke service yang sedang jalan. */
+        fun applyWakeLockSetting() {
+            instance?.applyWakeLockSetting()
+        }
 
         fun killJob(jobId: String) {
             Thread {

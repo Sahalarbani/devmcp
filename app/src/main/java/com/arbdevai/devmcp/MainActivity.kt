@@ -42,6 +42,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -99,6 +100,7 @@ import com.arbdevai.devmcp.core.LogClassifier
 import com.arbdevai.devmcp.core.LogKind
 import com.arbdevai.devmcp.core.ServerState
 import com.arbdevai.devmcp.core.Settings
+import com.arbdevai.devmcp.core.SettingsBackup
 import com.arbdevai.devmcp.core.TunnelState
 import com.arbdevai.devmcp.core.UpdateManager
 import com.arbdevai.devmcp.core.UpdateState
@@ -197,6 +199,24 @@ private fun DevMcpScreen() {
     var allowAdb by remember { mutableStateOf(settings.allowAdb) }
     var tunnelNotifications by remember {
         mutableStateOf(settings.tunnelNotifications)
+    }
+    var wakeLock by remember { mutableStateOf(settings.wakeLockEnabled) }
+
+    // Sesudah import pengaturan: baca ulang semua state UI dari
+    // Settings supaya toggle/field langsung mencerminkan nilai baru.
+    fun reloadSettingsFromStore() {
+        autostart = settings.autostart
+        autoStop = settings.autoStopEnabled
+        autoStopMinutes = settings.autoStopMinutes.toString()
+        autoCheckUpdate = settings.autoCheckUpdate
+        portText = settings.port.toString()
+        readOnly = settings.readOnly
+        allowExec = settings.allowExec
+        allowInput = settings.allowInput
+        allowInstall = settings.allowInstall
+        allowAdb = settings.allowAdb
+        tunnelNotifications = settings.tunnelNotifications
+        wakeLock = settings.wakeLockEnabled
     }
 
     val notificationPermission = rememberLauncherForActivityResult(
@@ -374,6 +394,13 @@ private fun DevMcpScreen() {
                             tunnelNotifications = value
                             settings.tunnelNotifications = value
                         },
+                        wakeLock = wakeLock,
+                        onWakeLockChange = { value ->
+                            wakeLock = value
+                            settings.wakeLockEnabled = value
+                            DevMcpService.applyWakeLockSetting()
+                        },
+                        onSettingsImported = { reloadSettingsFromStore() },
                     )
                 }
             }
@@ -962,6 +989,9 @@ private fun SettingsTab(
     onAllowAdbChange: (Boolean) -> Unit,
     tunnelNotifications: Boolean,
     onTunnelNotificationsChange: (Boolean) -> Unit,
+    wakeLock: Boolean,
+    onWakeLockChange: (Boolean) -> Unit,
+    onSettingsImported: () -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -1055,6 +1085,15 @@ private fun SettingsTab(
                     "dinotifikasi.",
                 checked = tunnelNotifications,
                 onCheckedChange = onTunnelNotificationsChange,
+            )
+            HorizontalDivider(color = DividerColor)
+            SwitchRow(
+                label = "Jaga CPU tetap bangun",
+                description = "Wake lock selama server jalan: CPU tidak " +
+                    "tidur dalam saat layar mati, respons lebih sigap " +
+                    "tapi baterai lebih boros. Default mati.",
+                checked = wakeLock,
+                onCheckedChange = onWakeLockChange,
             )
             HorizontalDivider(color = DividerColor)
             Row(
@@ -1172,7 +1211,179 @@ private fun SettingsTab(
                 modifier = Modifier.padding(bottom = 10.dp),
             )
         }
+
+        SectionLabel("Cadangan pengaturan")
+        SettingsBackupCard(onSettingsImported = onSettingsImported)
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+/**
+ * Export/import pengaturan non-rahasia (v0.4.1) lewat SAF.
+ * Export JSON: port, autostart, auto-stop, cek update, notifikasi
+ * tunnel, wake lock, toggle keamanan. Token MCP/tunnel TIDAK ikut.
+ * Import: file divalidasi dulu, dialog konfirmasi berisi ringkasan
+ * perubahan, baru diterapkan; file tidak valid = error jelas dan
+ * tidak ada setting yang berubah.
+ */
+@Composable
+private fun SettingsBackupCard(onSettingsImported: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val settings = remember { Settings(context) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var messageError by remember { mutableStateOf(false) }
+    var pendingImport by remember {
+        mutableStateOf<SettingsBackup.Data?>(null)
+    }
+    var pendingChanges by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val json = SettingsBackup.exportJson(settings)
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    } ?: throw IllegalStateException(
+                        "file tujuan tidak bisa dibuka untuk ditulis"
+                    )
+                }
+                messageError = false
+                message = "Pengaturan diexport. Token tidak ikut di file ini."
+            } catch (e: Exception) {
+                messageError = true
+                message = "Export gagal: ${e.message}"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            try {
+                val data = withContext(Dispatchers.IO) {
+                    val text = context.contentResolver
+                        .openInputStream(uri)?.use { input ->
+                            input.readBytes().toString(Charsets.UTF_8)
+                        } ?: throw IllegalStateException(
+                            "file tidak bisa dibuka untuk dibaca"
+                        )
+                    SettingsBackup.parse(text)
+                }
+                pendingChanges = SettingsBackup.changeSummary(
+                    SettingsBackup.current(settings), data
+                )
+                pendingImport = data
+                message = null
+            } catch (e: Exception) {
+                messageError = true
+                message = "Import gagal: ${e.message} " +
+                    "Tidak ada pengaturan yang berubah."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    CardBox {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                "Simpan pengaturan ke file JSON atau pulihkan dari " +
+                    "file, misalnya saat pindah HP. Token MCP dan " +
+                    "token tunnel tidak ikut export demi keamanan; " +
+                    "isi ulang manual sesudah import.",
+                color = TextMuted,
+                fontSize = 12.sp,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(modifier = Modifier.weight(1f)) {
+                    UpdateOutlinedButton(
+                        text = if (busy) "Memproses..." else "Export",
+                        enabled = !busy,
+                    ) {
+                        exportLauncher.launch("devmcp-pengaturan.json")
+                    }
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    UpdateOutlinedButton(
+                        text = if (busy) "Memproses..." else "Import",
+                        enabled = !busy,
+                    ) {
+                        importLauncher.launch(arrayOf("*/*"))
+                    }
+                }
+            }
+            message?.let { text ->
+                Text(
+                    text,
+                    color = if (messageError) ErrorRed else Lime,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+    }
+
+    pendingImport?.let { data ->
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            containerColor = Surface,
+            title = {
+                Text(
+                    "Terapkan pengaturan import?",
+                    color = TextMain,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    if (pendingChanges.isEmpty()) {
+                        "Isi file sama persis dengan pengaturan " +
+                            "sekarang; tidak ada yang berubah."
+                    } else {
+                        "Perubahan yang akan diterapkan:\n" +
+                            pendingChanges.joinToString("\n") { "- $it" } +
+                            "\n\nPort berlaku saat Start berikutnya; " +
+                            "toggle keamanan dan wake lock berlaku " +
+                            "langsung. Token tidak berubah."
+                    },
+                    color = TextMuted,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    SettingsBackup.apply(settings, data)
+                    DevMcpService.applyWakeLockSetting()
+                    onSettingsImported()
+                    pendingImport = null
+                    messageError = false
+                    message = "Pengaturan import diterapkan."
+                    ServerState.log("pengaturan diimport dari file cadangan")
+                }) {
+                    Text("Terapkan", color = Lime, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImport = null }) {
+                    Text("Batal", color = TextMuted)
+                }
+            },
+        )
     }
 }
 

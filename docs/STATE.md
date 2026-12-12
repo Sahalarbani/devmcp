@@ -2,6 +2,47 @@
 
 ## Status
 
+- v0.4.1 (vc15): paket sisa roadmap. Tool baru `device` (total 34
+  tool): torch {on} lewat CameraManager.setTorchMode (izin CAMERA
+  diberi ke diri sendiri via root pm grant bila belum ada; state
+  disinkronkan TorchCallback), volume {level? 0-100} stream musik
+  AudioManager (tanpa level = baca), brightness {level? 0-100}
+  Settings.System mode manual (WRITE_SETTINGS diberi via root
+  appops bila canWrite false; tanpa level = baca + mode), lock
+  lewat root keyevent SLEEP 223 (bukan POWER yang toggle) +
+  verifikasi dumpsys power. Respons menyertakan nilai sesudah
+  diubah. Gerbang: torch/lock dan volume/brightness berlevel =
+  pengubah keadaan (ditolak read-only); baca volume/brightness
+  boleh. Izin manifest FLASHLIGHT + CAMERA + WRITE_SETTINGS.
+  Riwayat perintah: chip filter baru "Perintah" di tab Log (tanpa
+  tab baru, chip bisa digeser horizontal), daftar terstruktur dari
+  commands.log (core/CommandHistory.kt: parse blok exec/adb_shell,
+  catatan tool, penolakan gerbang; waktu + nama tool + ringkasan +
+  hasil sukses/gagal/ditolak berwarna, maks 200 terakhir, terbaru
+  di atas, baca ekor file 512 KB; baris tak dikenal dilewati).
+  Auto-restart service: Settings.wasRunning true sesudah Start
+  berhasil, false sesudah Stop manual/auto-stop/Start gagal;
+  onStartCommand intent kosong (dihidupkan lagi sistem via
+  START_STICKY sesudah proses dibunuh) menyalakan server + tunnel
+  kembali sendiri hanya bila wasRunning, tercatat di log; Stop
+  manual mengembalikan START_NOT_STICKY. Wake lock opsional:
+  toggle "Jaga CPU tetap bangun" di Pengaturan > Perilaku, default
+  OFF (sebelumnya wake lock selalu diambil); ON = partial wake
+  lock selama server jalan, dilepas saat Stop, toggle saat server
+  jalan berlaku langsung, keterangan baterai di UI. Export/import
+  pengaturan: seksi "Cadangan pengaturan" di Pengaturan, export
+  JSON via SAF CreateDocument (port, autostart, auto-stop+menit,
+  cek update, notifikasi tunnel, wake lock, toggle keamanan;
+  token MCP/tunnel TIDAK ikut), import via SAF OpenDocument
+  divalidasi ketat (app/version/tipe/rentang) + dialog konfirmasi
+  ringkasan perubahan sebelum diterapkan; file tidak valid =
+  error jelas, tidak ada yang berubah; hasil import berlaku
+  seperti diubah manual (port Start berikutnya, keamanan + wake
+  lock langsung, state UI dibaca ulang). Dua bagian: Bagian 1
+  device + riwayat CI hijau run 49025142121 (7c8b3a1). Belum
+  terbukti di HP: torch/volume/brightness/lock live, chip
+  Perintah membaca riwayat asli, auto-restart sesudah service
+  dibunuh sistem, wake lock toggle, export/import SAF bolak-balik.
 - v0.4.0 (vc14): fitur ADB wireless (permintaan user 2026-12-13):
   dari HP utama, agen bisa pair/connect ke HP lain Android 11+
   yang mendukung Wireless debugging, lalu shell, transfer file,

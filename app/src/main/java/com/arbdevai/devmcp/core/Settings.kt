@@ -107,6 +107,26 @@ class Settings(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_TUNNEL_NOTIFICATIONS, value).apply()
 
     /**
+     * Wake lock opsional (v0.4.1): ON = partial wake lock selama
+     * server jalan (CPU tidak tidur dalam, baterai lebih boros),
+     * dilepas saat Stop. Default OFF.
+     */
+    var wakeLockEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WAKE_LOCK, false)
+        set(value) = prefs.edit().putBoolean(KEY_WAKE_LOCK, value).apply()
+
+    /**
+     * Server sedang jalan menurut niat user (v0.4.1, auto-restart):
+     * true sesudah Start berhasil, false sesudah Stop manual,
+     * auto-stop, atau Start gagal. Bila service dibunuh sistem
+     * padahal ini true, service yang hidup lagi (START_STICKY)
+     * menyalakan server + tunnel kembali sendiri.
+     */
+    var wasRunning: Boolean
+        get() = prefs.getBoolean(KEY_WAS_RUNNING, false)
+        set(value) = prefs.edit().putBoolean(KEY_WAS_RUNNING, value).apply()
+
+    /**
      * Statistik perintah tool hari ini (v0.3.4): tanggal (yyyy-MM-dd)
      * + hitungan, direset otomatis saat tanggal berganti.
      */
@@ -160,6 +180,8 @@ class Settings(context: Context) {
         private const val KEY_ALLOW_ADB = "allow_adb"
         private const val KEY_ADB_DEVICES = "adb_devices_json"
         private const val KEY_TUNNEL_NOTIFICATIONS = "tunnel_notifications"
+        private const val KEY_WAKE_LOCK = "wake_lock"
+        private const val KEY_WAS_RUNNING = "was_running"
         private const val KEY_TOOL_CALLS_DATE = "tool_calls_date"
         private const val KEY_TOOL_CALLS_COUNT = "tool_calls_count"
         private const val KEY_LAST_CRASH_REPORTED = "last_crash_reported_ms"
