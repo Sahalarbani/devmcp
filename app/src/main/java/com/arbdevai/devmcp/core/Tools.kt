@@ -34,6 +34,7 @@ class Tools(
     private val rootShell: RootShell,
     private val jobManager: JobManager,
     private val commandLog: CommandLog,
+    private val settings: Settings,
 ) {
     class ToolDef(
         val name: String,
@@ -311,7 +312,59 @@ class Tools(
 
     fun call(name: String, args: JSONObject): JSONObject {
         val tool = byName[name] ?: throw ToolException("tool tidak dikenal: $name")
+        checkAllowed(name, args)
         return tool.handler(args)
+    }
+
+    /**
+     * Gerbang keamanan v0.3.2, dicek pada tiap panggilan dari setting
+     * terkini (berlaku langsung tanpa restart server):
+     * 1. Mode read-only menang atas segalanya: tool yang mengubah
+     *    keadaan HP ditolak; tool baca tetap jalan. app hanya launch
+     *    yang ditolak (current/list/info boleh), wake hanya on/off
+     *    (status boleh).
+     * 2. Toggle tool berbahaya: exec/exec_bg, input/ui_tap,
+     *    install_apk bisa dimatikan user satu-satu.
+     * Penolakan dicatat ke commands.log + log UI sebagai peringatan
+     * (kuning): teks log sengaja tanpa kata error/ditolak/gagal supaya
+     * LogClassifier mengklasifikasikannya WARNING, bukan ERROR.
+     */
+    private fun checkAllowed(name: String, args: JSONObject) {
+        if (settings.readOnly && isMutating(name, args)) {
+            commandLog.logNote(
+                "peringatan: tool $name tidak dijalankan, mode read-only aktif"
+            )
+            throw ToolException(
+                "tool '$name' ditolak: mode read-only aktif di DevMCP, " +
+                    "tool yang mengubah keadaan HP tidak diizinkan. " +
+                    "Matikan mode read-only di tab Pengaturan > Keamanan " +
+                    "untuk mengizinkannya."
+            )
+        }
+        val toggleOff = when (name) {
+            "exec", "exec_bg" -> if (!settings.allowExec) "Izinkan exec" else null
+            "input", "ui_tap" -> if (!settings.allowInput) "Izinkan input & ui_tap" else null
+            "install_apk" -> if (!settings.allowInstall) "Izinkan install_apk" else null
+            else -> null
+        }
+        if (toggleOff != null) {
+            commandLog.logNote(
+                "peringatan: tool $name tidak dijalankan, dimatikan user di Pengaturan"
+            )
+            throw ToolException(
+                "tool '$name' ditolak: dimatikan user di DevMCP " +
+                    "(toggle \"$toggleOff\" mati di tab Pengaturan > Keamanan)."
+            )
+        }
+    }
+
+    /** Tool/panggilan ini mengubah keadaan HP (bukan sekadar membaca)? */
+    private fun isMutating(name: String, args: JSONObject): Boolean = when (name) {
+        "exec", "exec_bg", "job_kill", "write_file", "write_file_chunk",
+        "input", "ui_tap", "install_apk" -> true
+        "app" -> args.optString("action", "") == "launch"
+        "wake" -> args.optString("action", "") in setOf("on", "off")
+        else -> false
     }
 
     // ------------------------------------------------------------------

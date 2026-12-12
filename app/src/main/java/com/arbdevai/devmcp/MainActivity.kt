@@ -166,6 +166,10 @@ private fun DevMcpScreen() {
     var autoStopMinutes by remember { mutableStateOf(settings.autoStopMinutes.toString()) }
     var autoCheckUpdate by remember { mutableStateOf(settings.autoCheckUpdate) }
     var portText by remember { mutableStateOf(settings.port.toString()) }
+    var readOnly by remember { mutableStateOf(settings.readOnly) }
+    var allowExec by remember { mutableStateOf(settings.allowExec) }
+    var allowInput by remember { mutableStateOf(settings.allowInput) }
+    var allowInstall by remember { mutableStateOf(settings.allowInstall) }
 
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -260,6 +264,7 @@ private fun DevMcpScreen() {
                 when (tab) {
                     Tab.SERVER -> ServerTab(
                         status = status,
+                        readOnly = readOnly,
                         onStart = { onStart() },
                         onStop = { DevMcpService.stop(context) },
                     )
@@ -311,6 +316,26 @@ private fun DevMcpScreen() {
                                 settings.autoStopMinutes = minutes
                             }
                         },
+                        readOnly = readOnly,
+                        onReadOnlyChange = { value ->
+                            readOnly = value
+                            settings.readOnly = value
+                        },
+                        allowExec = allowExec,
+                        onAllowExecChange = { value ->
+                            allowExec = value
+                            settings.allowExec = value
+                        },
+                        allowInput = allowInput,
+                        onAllowInputChange = { value ->
+                            allowInput = value
+                            settings.allowInput = value
+                        },
+                        allowInstall = allowInstall,
+                        onAllowInstallChange = { value ->
+                            allowInstall = value
+                            settings.allowInstall = value
+                        },
                     )
                 }
             }
@@ -353,11 +378,38 @@ private fun TabBar(current: Tab, onSelect: (Tab) -> Unit) {
 @Composable
 private fun ServerTab(
     status: com.arbdevai.devmcp.core.ServerStatus,
+    readOnly: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
 ) {
     val context = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (readOnly) {
+            // Badge jelas supaya user tidak lupa mode read-only aktif:
+            // agen hanya bisa membaca, tool pengubah keadaan ditolak.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF2A2107), RoundedCornerShape(14.dp))
+                    .border(1.dp, WarningYellow, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "READ-ONLY",
+                    color = WarningYellow,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "Agen hanya bisa membaca; exec, tulis file, input, " +
+                        "dan install ditolak. Matikan di Pengaturan > Keamanan.",
+                    color = TextMain,
+                    fontSize = 12.sp,
+                )
+            }
+        }
         StatusCard(status)
         if (status.running) {
             OutlinedButton(
@@ -669,6 +721,14 @@ private fun SettingsTab(
     onAutoStopChange: (Boolean) -> Unit,
     autoStopMinutes: String,
     onAutoStopMinutesChange: (String) -> Unit,
+    readOnly: Boolean,
+    onReadOnlyChange: (Boolean) -> Unit,
+    allowExec: Boolean,
+    onAllowExecChange: (Boolean) -> Unit,
+    allowInput: Boolean,
+    onAllowInputChange: (Boolean) -> Unit,
+    allowInstall: Boolean,
+    onAllowInstallChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -814,6 +874,46 @@ private fun SettingsTab(
                             "Ingress tunnel harus menunjuk port yang sama."
                 },
                 color = if (portValid) TextMuted else ErrorRed,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
+        }
+
+        SectionLabel("Keamanan")
+        CardBox {
+            SwitchRow(
+                label = "Mode read-only",
+                description = "Agen hanya bisa membaca. Exec, tulis file, " +
+                    "input, install, dan tool pengubah keadaan lain ditolak.",
+                checked = readOnly,
+                onCheckedChange = onReadOnlyChange,
+            )
+            HorizontalDivider(color = DividerColor)
+            SwitchRow(
+                label = "Izinkan exec",
+                description = "Perintah shell root (exec dan exec_bg).",
+                checked = allowExec,
+                onCheckedChange = onAllowExecChange,
+            )
+            HorizontalDivider(color = DividerColor)
+            SwitchRow(
+                label = "Izinkan input & ui_tap",
+                description = "Tap, swipe, ketik, dan tap elemen by teks.",
+                checked = allowInput,
+                onCheckedChange = onAllowInputChange,
+            )
+            HorizontalDivider(color = DividerColor)
+            SwitchRow(
+                label = "Izinkan install_apk",
+                description = "Install APK dari file di HP.",
+                checked = allowInstall,
+                onCheckedChange = onAllowInstallChange,
+            )
+            Text(
+                "Berlaku langsung tanpa restart server. Mode read-only " +
+                    "paling ketat: selama aktif, toggle di atas tidak " +
+                    "mengizinkan apa pun yang mengubah keadaan HP.",
+                color = TextMuted,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(bottom = 10.dp),
             )
@@ -1022,6 +1122,29 @@ private fun DevMcpSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
             uncheckedTrackColor = SurfaceVariant,
         ),
     )
+}
+
+/** Baris toggle berlabel + keterangan kecil (seksi Keamanan). */
+@Composable
+private fun SwitchRow(
+    label: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label, color = TextMain, fontSize = 14.sp)
+            Text(description, color = TextMuted, fontSize = 12.sp)
+        }
+        Spacer(Modifier.width(10.dp))
+        DevMcpSwitch(checked, onCheckedChange)
+    }
 }
 
 @Composable

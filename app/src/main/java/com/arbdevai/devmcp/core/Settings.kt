@@ -64,6 +64,29 @@ class Settings(context: Context) {
         set(value) = prefs.edit()
             .putInt(KEY_PORT, value.coerceIn(MIN_PORT, MAX_PORT)).apply()
 
+    /**
+     * Mode read-only (v0.3.2): saat ON, tool yang mengubah keadaan HP
+     * ditolak (exec, tulis file, input, install, dll); tool baca tetap
+     * jalan. Dibaca Tools pada tiap panggilan, jadi berlaku langsung
+     * tanpa restart server.
+     */
+    var readOnly: Boolean
+        get() = prefs.getBoolean(KEY_READ_ONLY, false)
+        set(value) = prefs.edit().putBoolean(KEY_READ_ONLY, value).apply()
+
+    /** Toggle tool berbahaya (v0.3.2), default ON = perilaku lama. */
+    var allowExec: Boolean
+        get() = prefs.getBoolean(KEY_ALLOW_EXEC, true)
+        set(value) = prefs.edit().putBoolean(KEY_ALLOW_EXEC, value).apply()
+
+    var allowInput: Boolean
+        get() = prefs.getBoolean(KEY_ALLOW_INPUT, true)
+        set(value) = prefs.edit().putBoolean(KEY_ALLOW_INPUT, value).apply()
+
+    var allowInstall: Boolean
+        get() = prefs.getBoolean(KEY_ALLOW_INSTALL, true)
+        set(value) = prefs.edit().putBoolean(KEY_ALLOW_INSTALL, value).apply()
+
     companion object {
         const val DEFAULT_PORT = 24711
         const val MIN_PORT = 1024
@@ -77,5 +100,9 @@ class Settings(context: Context) {
         private const val KEY_STORAGE_ASKED = "storage_asked"
         private const val KEY_AUTO_CHECK_UPDATE = "auto_check_update"
         private const val KEY_PORT = "port"
+        private const val KEY_READ_ONLY = "read_only"
+        private const val KEY_ALLOW_EXEC = "allow_exec"
+        private const val KEY_ALLOW_INPUT = "allow_input"
+        private const val KEY_ALLOW_INSTALL = "allow_install"
     }
 }

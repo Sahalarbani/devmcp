@@ -110,7 +110,7 @@ class DevMcpService : Service() {
                 commandLog.ensureExists()
                 val shell = RootShell(cacheDir, baseDir)
                 val jobs = JobManager(cacheDir, commandLog)
-                val tools = Tools(applicationContext, baseDir, shell, jobs, commandLog)
+                val tools = Tools(applicationContext, baseDir, shell, jobs, commandLog, settings)
                 val port = settings.port
                 val server = McpHttpServer(
                     context = this@DevMcpService,
