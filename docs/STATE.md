@@ -27,3 +27,7 @@
   android.jar (stub SDK), walau ada di JDK. PID proses anak harus dibaca
   dari shell itu sendiri (`echo $$` lewat marker/pidfile), bukan dari
   objek Process. Jangan pakai refleksi field `pid` (hidden API).
+- Run 48987193810: packageRelease gagal signing "Given final block not
+  properly padded" — keystore PKCS12 tidak mendukung password kunci
+  berbeda dari password store; keytool diam-diam memakai password store.
+  Secret KEY_PASSWORD harus sama dengan KEYSTORE_PASSWORD.
