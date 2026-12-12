@@ -5,8 +5,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Environment
@@ -16,6 +19,7 @@ import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.arbdevai.devmcp.core.CommandLog
+import com.arbdevai.devmcp.core.CrashReporter
 import com.arbdevai.devmcp.core.JobManager
 import com.arbdevai.devmcp.core.McpHttpServer
 import com.arbdevai.devmcp.core.RootExec
@@ -53,11 +57,46 @@ class DevMcpService : Service() {
     private var autoStopRunnable: Runnable? = null
     @Volatile
     private var starting = false
+    @Volatile
+    private var batteryWarned = false
+
+    /**
+     * Receiver baterai (v0.3.4): status tab Server + peringatan
+     * sekali saat melewati ambang <=20% tidak dicas (tidak spam;
+     * reset saat dicas / naik di atas ambang).
+     */
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+            if (level < 0 || scale <= 0) return
+            val percent = level * 100 / scale
+            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+            ServerState.update {
+                it.copy(batteryLevel = percent, batteryCharging = charging)
+            }
+            if (percent <= 20 && !charging && !batteryWarned) {
+                batteryWarned = true
+                ServerState.log(
+                    "peringatan: baterai rendah $percent% dan tidak dicas; " +
+                        "server bisa mati bila HP kehabisan baterai"
+                )
+            } else if (percent > 20 || charging) {
+                batteryWarned = false
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
+        CrashReporter.install(this)
         settings = Settings(this)
         createNotificationChannel()
+        registerReceiver(
+            batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        )
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -74,6 +113,11 @@ class DevMcpService : Service() {
     }
 
     override fun onDestroy() {
+        try {
+            unregisterReceiver(batteryReceiver)
+        } catch (e: Exception) {
+            // sudah ter-unregister
+        }
         stopEverything("service berhenti")
         scope.cancel()
         super.onDestroy()
@@ -105,7 +149,13 @@ class DevMcpService : Service() {
                     return@launch
                 }
                 val baseDir = resolveWorkDir()
-                ServerState.update { it.copy(workDirPath = baseDir.absolutePath) }
+                ServerState.update {
+                    it.copy(
+                        workDirPath = baseDir.absolutePath,
+                        toolCallsToday = settings.toolCallsToday(),
+                    )
+                }
+                reportNewCrashes(baseDir)
                 val commandLog = CommandLog(baseDir)
                 commandLog.ensureExists()
                 val shell = RootShell(cacheDir, baseDir)
@@ -140,6 +190,7 @@ class DevMcpService : Service() {
                 }
                 rootShell = shell
                 jobManager = jobs
+                activeJobManager = jobs
                 httpServer = server
                 acquireWakeLock()
                 ServerState.update {
@@ -208,7 +259,10 @@ class DevMcpService : Service() {
             return filesDir
         }
         val dir = File(WORK_DIR_PATH)
-        val subdirs = listOf("", "logs", "logs/jobs", "screencaps", "recordings", "ui_dumps")
+        val subdirs = listOf(
+            "", "logs", "logs/jobs", "screencaps", "recordings", "ui_dumps",
+            "crashes",
+        )
         fun allReady(): Boolean = subdirs.all { sub ->
             val d = if (sub.isEmpty()) dir else File(dir, sub)
             d.isDirectory && d.canWrite()
@@ -239,6 +293,31 @@ class DevMcpService : Service() {
         return filesDir
     }
 
+    /**
+     * Sebut crash report baru (v0.3.4) di log saat Start: file di
+     * crashes/ yang lebih baru dari yang terakhir disebut. Hanya
+     * log lokal, tidak mengirim ke mana pun.
+     */
+    private fun reportNewCrashes(baseDir: File) {
+        try {
+            val dir = CrashReporter.crashesDir(baseDir)
+            val files = dir.listFiles { f -> f.isFile && f.name.startsWith("crash-") }
+                ?.sortedByDescending { it.lastModified() }
+                ?: return
+            val newest = files.firstOrNull() ?: return
+            if (newest.lastModified() > settings.lastCrashReportedMs) {
+                settings.lastCrashReportedMs = newest.lastModified()
+                ServerState.log(
+                    "peringatan: ada crash report baru di " +
+                        "crashes/${newest.name} (total ${files.size} file); " +
+                        "buka folder kerja untuk melihat stack trace-nya"
+                )
+            }
+        } catch (e: Exception) {
+            // crash report tidak boleh menggagalkan Start
+        }
+    }
+
     private fun failStart(message: String) {
         ServerState.update { it.copy(running = false, lastError = message) }
         ServerState.log("GAGAL Start: $message")
@@ -257,6 +336,7 @@ class DevMcpService : Service() {
         httpServer = null
         jobManager?.killAll()
         jobManager = null
+        activeJobManager = null
         rootShell?.shutdown()
         rootShell = null
         wakeLock?.let {
@@ -271,6 +351,7 @@ class DevMcpService : Service() {
                 running = false,
                 tunnelState = TunnelState.MATI,
                 tunnelConnections = 0,
+                tunnelConnectedSinceMs = 0L,
                 jobsRunning = 0,
             )
         }
@@ -379,6 +460,21 @@ class DevMcpService : Service() {
         fun start(context: Context) {
             val intent = Intent(context, DevMcpService::class.java).setAction(ACTION_START)
             context.startForegroundService(intent)
+        }
+
+        /** JobManager aktif untuk tombol Stop job di UI (v0.3.4). */
+        @Volatile
+        var activeJobManager: JobManager? = null
+            private set
+
+        fun killJob(jobId: String) {
+            Thread {
+                try {
+                    activeJobManager?.kill(jobId)
+                } catch (e: Exception) {
+                    ServerState.log("gagal menghentikan job $jobId: ${e.message}")
+                }
+            }.apply { isDaemon = true; name = "devmcp-ui-kill-job"; start() }
         }
 
         fun stop(context: Context) {

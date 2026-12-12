@@ -23,6 +23,29 @@ data class ServerStatus(
     val workDirPath: String = "",
     // Port aktif server (diisi service saat Start dari Settings.port).
     val port: Int = Settings.DEFAULT_PORT,
+    // Baterai terkini (v0.3.4, diisi receiver service saat jalan).
+    val batteryLevel: Int? = null,
+    val batteryCharging: Boolean = false,
+    // Waktu tunnel mulai tersambung (0 = belum tersambung), untuk
+    // uptime tunnel di statistik tab Server.
+    val tunnelConnectedSinceMs: Long = 0L,
+    // Jumlah perintah tool hari ini (statistik tab Server).
+    val toolCallsToday: Int = 0,
+    // Daftar job background terakhir untuk UI (baru di depan).
+    val jobs: List<JobInfo> = emptyList(),
+) {
+    /** Baterai rendah: <=20% dan tidak dicas (peringatan v0.3.4). */
+    val batteryWarning: Boolean
+        get() = batteryLevel != null && batteryLevel <= 20 && !batteryCharging
+}
+
+/** Ringkasan satu job background untuk daftar di tab Server. */
+data class JobInfo(
+    val id: String,
+    val command: String,
+    val status: String, // running / done / failed / killed
+    val startedAtMs: Long,
+    val exitCode: Int? = null,
 )
 
 /**

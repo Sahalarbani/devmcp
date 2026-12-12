@@ -130,6 +130,7 @@ private enum class LogFilter(val label: String) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.arbdevai.devmcp.core.CrashReporter.install(this)
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -180,6 +181,9 @@ private fun DevMcpScreen() {
     var allowExec by remember { mutableStateOf(settings.allowExec) }
     var allowInput by remember { mutableStateOf(settings.allowInput) }
     var allowInstall by remember { mutableStateOf(settings.allowInstall) }
+    var tunnelNotifications by remember {
+        mutableStateOf(settings.tunnelNotifications)
+    }
 
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -346,6 +350,11 @@ private fun DevMcpScreen() {
                             allowInstall = value
                             settings.allowInstall = value
                         },
+                        tunnelNotifications = tunnelNotifications,
+                        onTunnelNotificationsChange = { value ->
+                            tunnelNotifications = value
+                            settings.tunnelNotifications = value
+                        },
                     )
                 }
             }
@@ -405,7 +414,10 @@ private fun ServerTab(
     onStop: () -> Unit,
 ) {
     val context = LocalContext.current
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
         if (readOnly) {
             // Badge jelas supaya user tidak lupa mode read-only aktif:
             // agen hanya bisa membaca, tool pengubah keadaan ditolak.
@@ -467,7 +479,9 @@ private fun ServerTab(
         status.lastError?.let { error ->
             Text(error, color = ErrorRed, fontSize = 12.sp)
         }
-        Spacer(Modifier.weight(1f))
+        if (status.jobs.isNotEmpty()) {
+            JobsCard(status)
+        }
         Text(
             "Token dan pengaturan lain ada di tab Pengaturan.",
             color = LogDim,
@@ -522,6 +536,34 @@ private fun StatusCard(status: com.arbdevai.devmcp.core.ServerStatus) {
             if (status.rootOk == false) ErrorRed else TextMain,
         )
         StatusRow("Job background", status.jobsRunning.toString())
+        val batteryText = status.batteryLevel?.let { level ->
+            "$level%" + when {
+                status.batteryWarning -> " (tidak dicas) - rendah"
+                status.batteryCharging -> " (dicas)"
+                else -> " (tidak dicas)"
+            }
+        } ?: "-"
+        StatusRow(
+            "Baterai",
+            batteryText,
+            if (status.batteryWarning) WarningYellow else TextMain,
+        )
+        // Statistik ringkas (v0.3.4): perintah hari ini, uptime
+        // tunnel, job jalan — sebaris kecil di bawah kartu status.
+        val tunnelUptime = if (status.tunnelConnectedSinceMs > 0) {
+            formatUptime(nowMs - status.tunnelConnectedSinceMs)
+        } else {
+            "-"
+        }
+        Text(
+            "Hari ini ${status.toolCallsToday} perintah tool - " +
+                "tunnel nyambung $tunnelUptime - " +
+                "${status.jobsRunning} job jalan",
+            color = TextMuted,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(vertical = 10.dp),
+        )
+        HorizontalDivider(color = DividerColor)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -549,6 +591,54 @@ private fun StatusCard(status: com.arbdevai.devmcp.core.ServerStatus) {
                     )
                 },
             )
+        }
+    }
+}
+
+/** Daftar job background terakhir + tombol Stop (v0.3.4). */
+@Composable
+private fun JobsCard(status: com.arbdevai.devmcp.core.ServerStatus) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionLabel("Job background")
+        CardBox {
+            status.jobs.forEachIndexed { index, job ->
+                if (index > 0) HorizontalDivider(color = DividerColor)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            job.command.ifEmpty { job.id },
+                            color = TextMain,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val (label, color) = when (job.status) {
+                            "running" -> "jalan" to Lime
+                            "done" -> "selesai (exit ${job.exitCode ?: 0})" to TextMuted
+                            "killed" -> "dihentikan" to WarningYellow
+                            else -> "gagal (exit ${job.exitCode ?: "?"})" to ErrorRed
+                        }
+                        Text(label, color = color, fontSize = 12.sp)
+                    }
+                    if (job.status == "running") {
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            "Stop",
+                            color = ErrorRed,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable {
+                                DevMcpService.killJob(job.id)
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -751,6 +841,8 @@ private fun SettingsTab(
     onAllowInputChange: (Boolean) -> Unit,
     allowInstall: Boolean,
     onAllowInstallChange: (Boolean) -> Unit,
+    tunnelNotifications: Boolean,
+    onTunnelNotificationsChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -836,6 +928,15 @@ private fun SettingsTab(
                 Spacer(Modifier.width(10.dp))
                 DevMcpSwitch(autoStop, onAutoStopChange)
             }
+            HorizontalDivider(color = DividerColor)
+            SwitchRow(
+                label = "Notifikasi tunnel",
+                description = "Notifikasi sistem saat tunnel putus dan " +
+                    "saat tersambung lagi. Start/Stop manual tidak " +
+                    "dinotifikasi.",
+                checked = tunnelNotifications,
+                onCheckedChange = onTunnelNotificationsChange,
+            )
             HorizontalDivider(color = DividerColor)
             Row(
                 modifier = Modifier

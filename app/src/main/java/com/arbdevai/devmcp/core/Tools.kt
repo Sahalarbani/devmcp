@@ -371,6 +371,10 @@ class Tools(
 
     fun call(name: String, args: JSONObject): JSONObject {
         val tool = byName[name] ?: throw ToolException("tool tidak dikenal: $name")
+        // Statistik perintah hari ini (v0.3.4), termasuk yang ditolak
+        // gerbang keamanan: tetap perintah yang masuk.
+        val count = settings.recordToolCall()
+        ServerState.update { it.copy(toolCallsToday = count) }
         checkAllowed(name, args)
         return tool.handler(args)
     }
@@ -1651,7 +1655,7 @@ class Tools(
      * v0.3.4 perbaikan kecepatan: versi lama menjalankan loop shell
      * per proses (cat + tr + echo = 3 fork x ~600 proses x 2
      * snapshot) dan TIMEOUT 30 detik di Helio G35 HP user. Sekarang
-     * satu `cat /proc/[0-9]*/stat` per snapshot (glob diekspansi
+     * satu cat glob stat /proc per snapshot (glob diekspansi
      * shell, satu proses cat membaca semua file), jadi total hanya
      * segelintir fork; nama cmdline hanya dibaca untuk kandidat
      * teratas yang benar-benar ditampilkan (maks limit proses).

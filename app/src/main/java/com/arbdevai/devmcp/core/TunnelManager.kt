@@ -1,7 +1,14 @@
 package com.arbdevai.devmcp.core
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.system.Os
+import androidx.core.app.NotificationCompat
+import com.arbdevai.devmcp.MainActivity
+import com.arbdevai.devmcp.R
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
@@ -76,6 +83,16 @@ class TunnelManager(private val context: Context) {
     private var prepared = false
     @Volatile
     private var tokenRejected = false
+    // Watchdog + notifikasi (v0.3.4).
+    @Volatile
+    private var launchAtMs = 0L
+    @Volatile
+    private var lastConnectedAtMs = 0L
+    @Volatile
+    private var everConnected = false
+    @Volatile
+    private var dropNotified = false
+    private val settings = Settings(context)
 
     fun start(tunnelToken: String) {
         // Normalisasi lapis kedua (Settings sudah menormalisasi saat
@@ -107,8 +124,13 @@ class TunnelManager(private val context: Context) {
             return
         }
         shouldRun.set(true)
+        everConnected = false
+        dropNotified = false
+        lastConnectedAtMs = System.currentTimeMillis()
         ServerState.log("token tunnel diterima: ${TokenNormalizer.mask(token)}")
         launch()
+        Thread { watchdog() }
+            .apply { isDaemon = true; name = "devmcp-tunnel-watchdog"; start() }
     }
 
     fun stop() {
@@ -127,7 +149,89 @@ class TunnelManager(private val context: Context) {
             }
         }
         ServerState.update {
-            it.copy(tunnelState = TunnelState.MATI, tunnelConnections = 0)
+            it.copy(
+                tunnelState = TunnelState.MATI,
+                tunnelConnections = 0,
+                tunnelConnectedSinceMs = 0L,
+            )
+        }
+    }
+
+    /**
+     * Watchdog tunnel (v0.3.4): cloudflared bisa hidup tapi zombie
+     * (proses jalan, tidak ada koneksi terdaftar, request tidak
+     * sampai). Bila proses hidup dan koneksi 0 selama lebih dari
+     * [WATCHDOG_GRACE_MS] sejak launch / terakhir tersambung, proses
+     * dimatikan supaya watch() me-restart dengan backoff (batas
+     * percobaan yang sama, reset saat tersambung). Tunnel sehat
+     * (koneksi >= 1) tidak pernah disentuh.
+     */
+    private fun watchdog() {
+        while (shouldRun.get()) {
+            try {
+                Thread.sleep(WATCHDOG_INTERVAL_MS)
+            } catch (e: InterruptedException) {
+                return
+            }
+            if (!shouldRun.get() || tokenRejected) continue
+            val proc = process ?: continue
+            if (!proc.isAlive) continue
+            if (connections.get() > 0) {
+                lastConnectedAtMs = System.currentTimeMillis()
+                continue
+            }
+            val sinceMs = maxOf(launchAtMs, lastConnectedAtMs)
+            val silentMs = System.currentTimeMillis() - sinceMs
+            if (silentMs < WATCHDOG_GRACE_MS) continue
+            ServerState.log(
+                "peringatan: watchdog tunnel, cloudflared hidup tapi " +
+                    "0 koneksi selama ${silentMs / 1000} detik, restart cloudflared"
+            )
+            // Beri proses baru masa tenggang penuh; watch() yang
+            // menangani restart + backoff + batas percobaan.
+            lastConnectedAtMs = System.currentTimeMillis()
+            if (cloudflaredPid > 0) {
+                ProcessTree.killTree(cloudflaredPid, force = false)
+            }
+            proc.destroy()
+        }
+    }
+
+    /**
+     * Notifikasi sistem tunnel putus / tersambung lagi (v0.3.4).
+     * Hanya transisi sesudah pernah tersambung; Start/Stop manual
+     * user tidak dinotifikasi (stop() mematikan shouldRun duluan).
+     * Bisa dimatikan di Pengaturan (Settings.tunnelNotifications).
+     */
+    private fun notifyTunnel(connected: Boolean, detail: String) {
+        if (!settings.tunnelNotifications) return
+        try {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            val channel = NotificationChannel(
+                TUNNEL_CHANNEL_ID,
+                "Tunnel DevMCP",
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply { description = "Tunnel putus / tersambung lagi" }
+            manager.createNotificationChannel(channel)
+            val openIntent = PendingIntent.getActivity(
+                context,
+                2,
+                Intent(context, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notification = NotificationCompat.Builder(context, TUNNEL_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentTitle(
+                    if (connected) "Tunnel DevMCP tersambung lagi"
+                    else "Tunnel DevMCP putus"
+                )
+                .setContentText(detail)
+                .setContentIntent(openIntent)
+                .setAutoCancel(true)
+                .build()
+            manager.notify(TUNNEL_NOTIFICATION_ID, notification)
+        } catch (e: Exception) {
+            // notifikasi gagal tidak boleh mengganggu tunnel
         }
     }
 
@@ -211,6 +315,7 @@ class TunnelManager(private val context: Context) {
         process = proc
         cloudflaredPid = -1
         connections.set(0)
+        launchAtMs = System.currentTimeMillis()
         ServerState.update {
             it.copy(tunnelState = TunnelState.MENYAMBUNG, tunnelConnections = 0)
         }
@@ -353,10 +458,24 @@ class TunnelManager(private val context: Context) {
             line.contains("Registered tunnel connection") -> {
                 val count = connections.incrementAndGet()
                 restartAttempts.set(0)
+                lastConnectedAtMs = System.currentTimeMillis()
                 ServerState.update {
-                    it.copy(tunnelState = TunnelState.TERSAMBUNG, tunnelConnections = count)
+                    it.copy(
+                        tunnelState = TunnelState.TERSAMBUNG,
+                        tunnelConnections = count,
+                        tunnelConnectedSinceMs = if (count == 1) {
+                            System.currentTimeMillis()
+                        } else {
+                            it.tunnelConnectedSinceMs
+                        },
+                    )
                 }
                 ServerState.log("tunnel tersambung ($count koneksi)")
+                if (dropNotified) {
+                    dropNotified = false
+                    notifyTunnel(true, "Tunnel tersambung kembali ($count koneksi).")
+                }
+                everConnected = true
             }
             line.contains("Connection terminated") -> {
                 val count = connections.updateAndGet { maxOf(0, it - 1) }
@@ -366,6 +485,15 @@ class TunnelManager(private val context: Context) {
                             tunnelState = if (count > 0) TunnelState.TERSAMBUNG
                             else TunnelState.MENYAMBUNG,
                             tunnelConnections = count,
+                            tunnelConnectedSinceMs = if (count == 0) 0L
+                            else it.tunnelConnectedSinceMs,
+                        )
+                    }
+                    if (count == 0 && everConnected && !dropNotified) {
+                        dropNotified = true
+                        notifyTunnel(
+                            false,
+                            "Semua koneksi tunnel putus, cloudflared mencoba menyambung lagi."
                         )
                     }
                 }
@@ -385,6 +513,14 @@ class TunnelManager(private val context: Context) {
         connections.set(0)
         if (!shouldRun.get()) return
         ServerState.log("tunnel proses berhenti (exit $exitCode)")
+        ServerState.update { it.copy(tunnelConnectedSinceMs = 0L) }
+        if (everConnected && !dropNotified && !tokenRejected) {
+            dropNotified = true
+            notifyTunnel(
+                false,
+                "Proses cloudflared berhenti (exit $exitCode), restart otomatis dicoba."
+            )
+        }
         if (tokenRejected) {
             // Token ditolak cloudflared: restart tidak akan mengubah
             // hasil, berhenti di sini dengan ERROR yang sudah terpasang.
@@ -419,10 +555,13 @@ class TunnelManager(private val context: Context) {
             ServerState.log("tunnel menyerah setelah $MAX_RESTARTS percobaan restart")
             return
         }
-        ServerState.log("tunnel restart percobaan $attempt/$MAX_RESTARTS dalam 5 detik")
+        val delaySec = 5L * attempt
+        ServerState.log(
+            "tunnel restart percobaan $attempt/$MAX_RESTARTS dalam $delaySec detik"
+        )
         Thread {
             try {
-                Thread.sleep(5000)
+                Thread.sleep(delaySec * 1000)
             } catch (e: InterruptedException) {
                 return@Thread
             }
@@ -432,6 +571,10 @@ class TunnelManager(private val context: Context) {
 
     companion object {
         private const val MAX_RESTARTS = 5
+        private const val WATCHDOG_INTERVAL_MS = 15_000L
+        private const val WATCHDOG_GRACE_MS = 90_000L
+        private const val TUNNEL_CHANNEL_ID = "devmcp_tunnel"
+        private const val TUNNEL_NOTIFICATION_ID = 1002
 
         /**
          * Pastikan /etc/resolv.conf berisi nameserver, di sesi su yang

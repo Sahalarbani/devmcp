@@ -20,6 +20,8 @@ class JobManager(
     private class Job(
         val process: Process,
         val logFile: File,
+        val command: String,
+        val startedAtMs: Long,
         // PID shell job (dari pidfile echo \u0024\u0024), untuk kill pohon proses.
         // Process.pid() tidak ada di android.jar.
         val pid: Long,
@@ -29,6 +31,41 @@ class JobManager(
     private val jobs = ConcurrentHashMap<String, Job>()
 
     fun runningCount(): Int = jobs.values.count { it.process.isAlive }
+
+    /**
+     * Publikasikan daftar job terakhir ke ServerState untuk UI tab
+     * Server (v0.3.4): yang jalan dulu, lalu yang baru selesai,
+     * maks 8. Riwayat lama dibuang dari memori (log file tetap ada).
+     */
+    private fun publishJobs() {
+        val infos = jobs.entries.map { (id, job) ->
+            val alive = job.process.isAlive
+            val rc: Int? = if (alive) null else job.process.exitValue()
+            JobInfo(
+                id = id,
+                command = job.command.lineSequence().firstOrNull()?.take(120) ?: "",
+                status = when {
+                    job.killed.get() -> "killed"
+                    alive -> "running"
+                    rc == 0 -> "done"
+                    else -> "failed"
+                },
+                startedAtMs = job.startedAtMs,
+                exitCode = rc,
+            )
+        }.sortedWith(
+            compareByDescending<JobInfo> { it.status == "running" }
+                .thenByDescending { it.startedAtMs }
+        ).take(8)
+        ServerState.update {
+            it.copy(jobsRunning = runningCount(), jobs = infos)
+        }
+        // Buang job selesai lama dari memori supaya tidak menumpuk.
+        val keep = infos.map { it.id }.toSet()
+        jobs.keys.removeAll { id ->
+            id !in keep && jobs[id]?.process?.isAlive != true
+        }
+    }
 
     fun start(command: String, cwd: File): JSONObject {
         commandLog.jobsDir.mkdirs()
@@ -59,7 +96,7 @@ class JobManager(
             if (!proc.isAlive) break
             Thread.sleep(50)
         }
-        val job = Job(proc, logFile, jobPid)
+        val job = Job(proc, logFile, command, System.currentTimeMillis(), jobPid)
         jobs[jobId] = job
         Thread {
             try {
@@ -76,13 +113,13 @@ class JobManager(
             } finally {
                 script.delete()
                 pidFile.delete()
-                ServerState.update { it.copy(jobsRunning = runningCount()) }
+                publishJobs()
             }
         }.apply { isDaemon = true; name = "devmcp-job-$jobId"; start() }
         commandLog.logNote(
             "$ (bg $jobId) $command\n[background, pid $jobPid, log ${logFile.absolutePath}]"
         )
-        ServerState.update { it.copy(jobsRunning = runningCount()) }
+        publishJobs()
         return JSONObject()
             .put("job_id", jobId)
             .put("pid", jobPid)
@@ -174,7 +211,7 @@ class JobManager(
         } catch (e: Exception) {
             // abaikan
         }
-        ServerState.update { it.copy(jobsRunning = runningCount()) }
+        publishJobs()
         return JSONObject()
             .put("job_id", jobId)
             .put("status", "killed")

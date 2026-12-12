@@ -87,6 +87,45 @@ class Settings(context: Context) {
         get() = prefs.getBoolean(KEY_ALLOW_INSTALL, true)
         set(value) = prefs.edit().putBoolean(KEY_ALLOW_INSTALL, value).apply()
 
+    /** Notifikasi sistem saat tunnel putus / tersambung lagi (v0.3.4). */
+    var tunnelNotifications: Boolean
+        get() = prefs.getBoolean(KEY_TUNNEL_NOTIFICATIONS, true)
+        set(value) = prefs.edit().putBoolean(KEY_TUNNEL_NOTIFICATIONS, value).apply()
+
+    /**
+     * Statistik perintah tool hari ini (v0.3.4): tanggal (yyyy-MM-dd)
+     * + hitungan, direset otomatis saat tanggal berganti.
+     */
+    fun toolCallsToday(): Int {
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            .format(java.util.Date())
+        return if (prefs.getString(KEY_TOOL_CALLS_DATE, "") == today) {
+            prefs.getInt(KEY_TOOL_CALLS_COUNT, 0)
+        } else {
+            0
+        }
+    }
+
+    fun recordToolCall(): Int {
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            .format(java.util.Date())
+        val count = if (prefs.getString(KEY_TOOL_CALLS_DATE, "") == today) {
+            prefs.getInt(KEY_TOOL_CALLS_COUNT, 0) + 1
+        } else {
+            1
+        }
+        prefs.edit()
+            .putString(KEY_TOOL_CALLS_DATE, today)
+            .putInt(KEY_TOOL_CALLS_COUNT, count)
+            .apply()
+        return count
+    }
+
+    /** Waktu crash report terakhir yang sudah disebut di log Start. */
+    var lastCrashReportedMs: Long
+        get() = prefs.getLong(KEY_LAST_CRASH_REPORTED, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_CRASH_REPORTED, value).apply()
+
     companion object {
         const val DEFAULT_PORT = 24711
         const val MIN_PORT = 1024
@@ -104,5 +143,9 @@ class Settings(context: Context) {
         private const val KEY_ALLOW_EXEC = "allow_exec"
         private const val KEY_ALLOW_INPUT = "allow_input"
         private const val KEY_ALLOW_INSTALL = "allow_install"
+        private const val KEY_TUNNEL_NOTIFICATIONS = "tunnel_notifications"
+        private const val KEY_TOOL_CALLS_DATE = "tool_calls_date"
+        private const val KEY_TOOL_CALLS_COUNT = "tool_calls_count"
+        private const val KEY_LAST_CRASH_REPORTED = "last_crash_reported_ms"
     }
 }

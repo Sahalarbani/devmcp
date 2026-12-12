@@ -268,6 +268,10 @@ class McpHttpServer(
         payload.put("jobs_running", jobManager.runningCount())
         val device = deviceInfo()
         if (device.length() > 0) payload.put("device", device)
+        if (device.has("battery_warning")) {
+            payload.put("battery_warning", device.optBoolean("battery_warning"))
+        }
+        payload.put("tool_calls_today", ServerState.status.value.toolCallsToday)
         return payload
     }
 
@@ -291,6 +295,12 @@ class McpHttpServer(
                     else -> null
                 }
                 if (status != null) info.put("battery_status", status)
+                // Peringatan baterai rendah (v0.3.4): <=20% dan
+                // tidak sedang dicas.
+                val charging = status == "charging" || status == "full"
+                if (level >= 0 && scale > 0) {
+                    info.put("battery_warning", level * 100 / scale <= 20 && !charging)
+                }
             }
         } catch (e: Exception) {
             // best effort
