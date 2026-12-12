@@ -82,7 +82,9 @@
   UI+gerbang CI awal MERAH run 49021659704 (internal Session
   mengekspos private-in-file DevMcpAdbConnectionManager), fix
   visibilitas CI hijau run 49021928640 (2e27da8); Bagian 2
-  push/pull/install/screencap = commit Release v0.4.0. Allowlist
+  push/pull/install/screencap CI awal MERAH run 49022480799
+  (modifier inner tidak berlaku di dalam object), fix masuk
+  commit Release v0.4.0. Allowlist
   klien agen (devbox-mcp.py) perlu ditambah tool adb_* agar
   bisa dipanggil dari klien. Belum terbukti: pair/connect/
   shell/push/pull/install/screencap ke HP kedua asli (menunggu

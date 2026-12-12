@@ -794,7 +794,7 @@ object AdbWirelessManager {
      * — pelajaran DrxTool) dan supaya install streaming bisa membaca
      * respons sambil menulis stdin.
      */
-    internal inner class ShellReader(
+    internal class ShellReader(
         private val stream: AdbStream,
         private val device: AdbDevice,
         private val maxBytesPerStream: Int,
@@ -807,7 +807,9 @@ object AdbWirelessManager {
             thread = Thread {
                 try {
                     resultRef.set(
-                        parseShellPackets(stream, device, maxBytesPerStream)
+                        AdbWirelessManager.parseShellPackets(
+                            stream, device, maxBytesPerStream
+                        )
                     )
                 } catch (t: Throwable) {
                     errorRef.set(t)
