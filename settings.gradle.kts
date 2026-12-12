@@ -16,6 +16,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // libadb-android diterbitkan lewat JitPack (sama seperti DrxTool).
+        maven { url = uri("https://jitpack.io") }
     }
 }
 

@@ -108,4 +108,20 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.core)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.kotlinx.coroutines.android)
+
+    // ADB wireless ke HP lain (v0.4.0), pendekatan terbukti DrxTool:
+    // libadb-android 3.1.1 (TLS + SPAKE2) dari JitPack. Conscrypt
+    // bundel WAJIB: libadb memanggil refleksi
+    // org.conscrypt.Conscrypt.exportKeyingMaterial untuk SPAKE2, dan
+    // Conscrypt platform Android 14 tidak punya method itu.
+    // SpongyCastle (org.spongycastle) menggantikan BouncyCastle untuk
+    // sertifikat pairing: kelas org.bouncycastle di bootclasspath
+    // Android versi lama yang dipangkas bisa memicu
+    // NoClassDefFoundError. AAR/JAR di-vendor di app/libs persis
+    // DrxTool (resolusi Maven artefak ini pernah tidak andal).
+    implementation(libs.libadb.android)
+    implementation(files("libs/conscrypt-android-2.5.3.aar"))
+    implementation(files("libs/spongycastle-core-1.58.0.0.jar"))
+    implementation(files("libs/spongycastle-prov-1.58.0.0.jar"))
+    implementation(files("libs/spongycastle-bcpkix-jdk15on-1.58.0.0.jar"))
 }

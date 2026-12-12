@@ -87,6 +87,20 @@ class Settings(context: Context) {
         get() = prefs.getBoolean(KEY_ALLOW_INSTALL, true)
         set(value) = prefs.edit().putBoolean(KEY_ALLOW_INSTALL, value).apply()
 
+    /** Toggle master ADB wireless ke HP lain (v0.4.0), default ON. */
+    var allowAdb: Boolean
+        get() = prefs.getBoolean(KEY_ALLOW_ADB, true)
+        set(value) = prefs.edit().putBoolean(KEY_ALLOW_ADB, value).apply()
+
+    /**
+     * Daftar perangkat ADB dikenal (JSON array host/port/status),
+     * privat di SharedPreferences. Kode pairing dan kunci ADB tidak
+     * pernah disimpan di sini.
+     */
+    var adbDevicesJson: String
+        get() = prefs.getString(KEY_ADB_DEVICES, "[]") ?: "[]"
+        set(value) = prefs.edit().putString(KEY_ADB_DEVICES, value).apply()
+
     /** Notifikasi sistem saat tunnel putus / tersambung lagi (v0.3.4). */
     var tunnelNotifications: Boolean
         get() = prefs.getBoolean(KEY_TUNNEL_NOTIFICATIONS, true)
@@ -143,6 +157,8 @@ class Settings(context: Context) {
         private const val KEY_ALLOW_EXEC = "allow_exec"
         private const val KEY_ALLOW_INPUT = "allow_input"
         private const val KEY_ALLOW_INSTALL = "allow_install"
+        private const val KEY_ALLOW_ADB = "allow_adb"
+        private const val KEY_ADB_DEVICES = "adb_devices_json"
         private const val KEY_TUNNEL_NOTIFICATIONS = "tunnel_notifications"
         private const val KEY_TOOL_CALLS_DATE = "tool_calls_date"
         private const val KEY_TOOL_CALLS_COUNT = "tool_calls_count"

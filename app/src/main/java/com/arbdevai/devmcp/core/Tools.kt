@@ -38,6 +38,8 @@ import org.xmlpull.v1.XmlPullParser
  * v0.3.1: ui_find + ui_tap (total 20 tool), screencap kompres,
  * app list/info.
  * v0.3.3: clipboard, network, process, archive (total 24 tool).
+ * v0.4.0: ADB wireless ke HP lain (adb_pair/connect/disconnect/
+ * devices/shell + push/pull/install/screencap, total 33 tool).
  */
 class Tools(
     private val context: Context,
@@ -350,9 +352,77 @@ class Tools(
             ),
             handler = ::toolArchive,
         ),
+        ToolDef(
+            name = "adb_pair",
+            description = "Pair DevMCP ke HP lain lewat Wireless debugging (Android 11+). Di HP satunya: Developer options > Wireless debugging > Pair device with pairing code, lalu kirim host, port pairing, dan kode 6 digit yang tampil. Kode tidak disimpan/di-log. Sesudah pair, sambungkan dengan adb_connect memakai port connect (beda dari port pairing).",
+            inputSchema = schema(
+                properties = mapOf(
+                    "host" to prop("string", "IP/hostname HP satunya, mis. 192.168.1.20"),
+                    "port" to prop("integer", "Port pairing dari dialog pairing"),
+                    "code" to prop("string", "Kode pairing 6 digit"),
+                ),
+                required = listOf("host", "port", "code"),
+            ),
+            handler = ::toolAdbPair,
+        ),
+        ToolDef(
+            name = "adb_connect",
+            description = "Connect ke HP lain yang sudah di-pair, memakai host + port connect dari layar utama Wireless debugging HP satunya (port ini bisa berubah tiap Wireless debugging dinyalakan ulang).",
+            inputSchema = schema(
+                properties = mapOf(
+                    "host" to prop("string", "IP/hostname HP satunya"),
+                    "port" to prop("integer", "Port connect Wireless debugging"),
+                ),
+                required = listOf("host", "port"),
+            ),
+            handler = ::toolAdbConnect,
+        ),
+        ToolDef(
+            name = "adb_disconnect",
+            description = "Putuskan koneksi ADB wireless. Isi serial atau host (port opsional) untuk satu perangkat; kosongkan semua untuk memutuskan semua perangkat.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "serial" to prop("string", "Serial perangkat, mis. 192.168.1.20:37123"),
+                    "host" to prop("string", "IP/hostname HP satunya"),
+                    "port" to prop("integer", "Port connect/pairing untuk mempersempit pilihan"),
+                ),
+                required = emptyList(),
+            ),
+            handler = ::toolAdbDisconnect,
+        ),
+        ToolDef(
+            name = "adb_devices",
+            description = "Daftar perangkat ADB dikenal/terhubung (read-only): serial, host, port connect/pairing, status paired/connected.",
+            inputSchema = schema(
+                properties = emptyMap(),
+                required = emptyList(),
+            ),
+            handler = ::toolAdbDevices,
+        ),
+        ToolDef(
+            name = "adb_shell",
+            description = "Jalankan shell di HP lain yang terhubung ADB wireless (shell v2: stdout, stderr, exit_code terpisah). Sebutkan serial/host bila lebih dari satu perangkat terhubung. timeout detik default 60 maks 300.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "command" to prop("string", "Perintah shell di HP satunya"),
+                    "serial" to prop("string", "Serial perangkat tujuan, mis. 192.168.1.20:37123"),
+                    "host" to prop("string", "IP/hostname perangkat tujuan"),
+                    "port" to prop("integer", "Port connect perangkat tujuan"),
+                    "timeout" to prop("integer", "Timeout detik, default 60, maks 300"),
+                ),
+                required = listOf("command"),
+            ),
+            handler = ::toolAdbShell,
+        ),
     )
 
     private val byName: Map<String, ToolDef> = registry.associateBy { it.name }
+
+    init {
+        // Manager ADB proses-wide: daftar perangkat dikenal dimuat
+        // sekali, koneksi yang sudah dibuka UI tetap bisa dipakai tool.
+        AdbWirelessManager.init(context)
+    }
 
     fun listJson(): JSONArray {
         val arr = JSONArray()
@@ -404,6 +474,18 @@ class Tools(
                     "untuk mengizinkannya."
             )
         }
+        if (!settings.allowAdb && name.startsWith("adb_") &&
+            name != "adb_devices"
+        ) {
+            commandLog.logNote(
+                "peringatan: tool $name tidak dijalankan, ADB dimatikan user di Pengaturan"
+            )
+            throw ToolException(
+                "tool '$name' ditolak: ADB wireless dimatikan user " +
+                    "di DevMCP (toggle \"Izinkan ADB\" mati di tab " +
+                    "Pengaturan > Keamanan)."
+            )
+        }
         val toggleOff = when (name) {
             "exec", "exec_bg" -> if (!settings.allowExec) "Izinkan exec" else null
             "input", "ui_tap" -> if (!settings.allowInput) "Izinkan input & ui_tap" else null
@@ -431,6 +513,10 @@ class Tools(
         // clipboard get, network, process, archive hash = baca.
         "clipboard" -> args.optString("action", "") == "set"
         "archive" -> args.optString("action", "") in setOf("zip", "unzip")
+        // v0.4.0: ADB pengubah keadaan ditolak read-only;
+        // adb_devices + adb_screencap = baca.
+        "adb_pair", "adb_connect", "adb_disconnect", "adb_shell",
+        "adb_push", "adb_pull", "adb_install" -> true
         else -> false
     }
 
@@ -1967,6 +2053,147 @@ class Tools(
             .put("path", source.absolutePath)
             .put("size", source.length())
             .put("sha256", hex)
+    }
+
+    // ------------------------------------------------------------------
+    // ADB wireless ke HP lain (v0.4.0 Bagian 1): pair/connect/
+    // disconnect/devices/shell lewat AdbWirelessManager (libadb).
+    // Kode pairing tidak pernah masuk log.
+    // ------------------------------------------------------------------
+
+    private fun adbDeviceJson(device: AdbDevice): JSONObject = JSONObject()
+        .put("serial", device.serial)
+        .put("host", device.host)
+        .put(
+            "port",
+            if (device.connectPort > 0) device.connectPort
+            else device.pairingPort
+        )
+        .put("connect_port", device.connectPort)
+        .put("pairing_port", device.pairingPort)
+        .put("paired", device.paired)
+        .put("connected", device.connected)
+        .put("status", device.status)
+        .put("last_seen_ms", device.lastSeenMs)
+        .put("last_error", device.lastError ?: JSONObject.NULL)
+
+    private fun adbArgPort(args: JSONObject, required: Boolean): Int? {
+        if (!args.has("port") || args.isNull("port")) {
+            if (required) throw ToolException("port wajib diisi")
+            return null
+        }
+        return intArgStrict(args, "port")
+    }
+
+    private fun toolAdbPair(args: JSONObject): JSONObject {
+        val host = args.optString("host", "")
+        val port = adbArgPort(args, required = true)!!
+        val code = args.optString("code", "")
+        val device = try {
+            AdbWirelessManager.pair(host, port, code)
+        } catch (e: AdbWirelessException) {
+            commandLog.logNote("adb pair ${host.trim()}:$port gagal")
+            throw ToolException(e.message ?: "pairing ADB gagal")
+        }
+        commandLog.logNote(
+            "adb pair ${device.host}:$port berhasil (sudah pair, " +
+                "lanjut adb_connect ke port connect)"
+        )
+        return JSONObject()
+            .put("paired", true)
+            .put("device", adbDeviceJson(device))
+            .put(
+                "message",
+                "Pairing berhasil. Sambungkan dengan adb_connect " +
+                    "memakai port connect dari layar utama Wireless " +
+                    "debugging HP satunya."
+            )
+    }
+
+    private fun toolAdbConnect(args: JSONObject): JSONObject {
+        val host = args.optString("host", "")
+        val port = adbArgPort(args, required = true)!!
+        val device = try {
+            AdbWirelessManager.connect(host, port)
+        } catch (e: AdbWirelessException) {
+            commandLog.logNote("adb connect ${host.trim()}:$port gagal")
+            throw ToolException(e.message ?: "connect ADB gagal")
+        }
+        commandLog.logNote("adb connect ${device.serial} tersambung")
+        return JSONObject()
+            .put("connected", true)
+            .put("device", adbDeviceJson(device))
+    }
+
+    private fun toolAdbDisconnect(args: JSONObject): JSONObject {
+        val serial = args.optString("serial", "").ifEmpty { null }
+        val host = args.optString("host", "").ifEmpty { null }
+        val port = adbArgPort(args, required = false)
+        val disconnected = try {
+            AdbWirelessManager.disconnect(serial, host, port)
+        } catch (e: AdbWirelessException) {
+            throw ToolException(e.message ?: "disconnect ADB gagal")
+        }
+        commandLog.logNote(
+            if (disconnected.isEmpty()) {
+                "adb disconnect: tidak ada perangkat terhubung"
+            } else {
+                "adb disconnect ${disconnected.joinToString(", ")}"
+            }
+        )
+        return JSONObject()
+            .put("disconnected", JSONArray(disconnected))
+            .put("count", disconnected.size)
+    }
+
+    private fun toolAdbDevices(args: JSONObject): JSONObject {
+        val devices = AdbWirelessManager.devices()
+        val arr = JSONArray()
+        for (device in devices) arr.put(adbDeviceJson(device))
+        return JSONObject()
+            .put("count", devices.size)
+            .put(
+                "connected_count",
+                devices.count { it.connected }
+            )
+            .put("devices", arr)
+    }
+
+    private fun toolAdbShell(args: JSONObject): JSONObject {
+        val command = args.optString("command", "")
+        if (command.isEmpty()) throw ToolException("command kosong")
+        checkDangerous(command)
+        var timeout = if (args.has("timeout") && !args.isNull("timeout")) {
+            intArgStrict(args, "timeout")
+        } else {
+            60
+        }
+        if (timeout <= 0) timeout = 60
+        if (timeout > 300) timeout = 300
+        val result = try {
+            AdbWirelessManager.shell(
+                command = command,
+                serial = args.optString("serial", "").ifEmpty { null },
+                host = args.optString("host", "").ifEmpty { null },
+                port = adbArgPort(args, required = false),
+                timeoutSec = timeout,
+            )
+        } catch (e: AdbWirelessException) {
+            throw ToolException(e.message ?: "shell ADB gagal")
+        }
+        commandLog.logCommand(
+            "adb shell ${result.serial}: $command",
+            result.stdout,
+            result.stderr,
+            result.exitCode,
+        )
+        return JSONObject()
+            .put("serial", result.serial)
+            .put("stdout", truncate(result.stdout))
+            .put("stderr", truncate(result.stderr))
+            .put("exit_code", result.exitCode)
+            .put("stdout_truncated", result.stdoutTruncated)
+            .put("stderr_truncated", result.stderrTruncated)
     }
 
     /** Jalankan binary /system/bin lewat root shell, argumen di-quote satu-satu. */

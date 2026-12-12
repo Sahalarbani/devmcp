@@ -64,6 +64,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,6 +89,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.arbdevai.devmcp.core.AdbDevice
+import com.arbdevai.devmcp.core.AdbWirelessManager
 import com.arbdevai.devmcp.core.LogClassifier
 import com.arbdevai.devmcp.core.LogKind
 import com.arbdevai.devmcp.core.ServerState
@@ -96,7 +99,10 @@ import com.arbdevai.devmcp.core.TunnelState
 import com.arbdevai.devmcp.core.UpdateManager
 import com.arbdevai.devmcp.core.UpdateState
 import com.arbdevai.devmcp.core.randomHex
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // Palet mockup redesain v0.3.0: dark OLED + volt lime, kartu #141414.
 private val Lime = Color(0xFFC6F135)
@@ -181,6 +187,7 @@ private fun DevMcpScreen() {
     var allowExec by remember { mutableStateOf(settings.allowExec) }
     var allowInput by remember { mutableStateOf(settings.allowInput) }
     var allowInstall by remember { mutableStateOf(settings.allowInstall) }
+    var allowAdb by remember { mutableStateOf(settings.allowAdb) }
     var tunnelNotifications by remember {
         mutableStateOf(settings.tunnelNotifications)
     }
@@ -349,6 +356,11 @@ private fun DevMcpScreen() {
                         onAllowInstallChange = { value ->
                             allowInstall = value
                             settings.allowInstall = value
+                        },
+                        allowAdb = allowAdb,
+                        onAllowAdbChange = { value ->
+                            allowAdb = value
+                            settings.allowAdb = value
                         },
                         tunnelNotifications = tunnelNotifications,
                         onTunnelNotificationsChange = { value ->
@@ -841,6 +853,8 @@ private fun SettingsTab(
     onAllowInputChange: (Boolean) -> Unit,
     allowInstall: Boolean,
     onAllowInstallChange: (Boolean) -> Unit,
+    allowAdb: Boolean,
+    onAllowAdbChange: (Boolean) -> Unit,
     tunnelNotifications: Boolean,
     onTunnelNotificationsChange: (Boolean) -> Unit,
 ) {
@@ -1002,6 +1016,9 @@ private fun SettingsTab(
             )
         }
 
+        SectionLabel("ADB wireless")
+        AdbWirelessCard()
+
         SectionLabel("Keamanan")
         CardBox {
             SwitchRow(
@@ -1032,6 +1049,15 @@ private fun SettingsTab(
                 checked = allowInstall,
                 onCheckedChange = onAllowInstallChange,
             )
+            HorizontalDivider(color = DividerColor)
+            SwitchRow(
+                label = "Izinkan ADB",
+                description = "Pair, connect, shell, transfer file, dan " +
+                    "install ke HP lain lewat ADB wireless. Daftar " +
+                    "perangkat tetap bisa dibaca saat mati.",
+                checked = allowAdb,
+                onCheckedChange = onAllowAdbChange,
+            )
             Text(
                 "Berlaku langsung tanpa restart server. Mode read-only " +
                     "paling ketat: selama aktif, toggle di atas tidak " +
@@ -1043,6 +1069,292 @@ private fun SettingsTab(
         }
         Spacer(Modifier.height(8.dp))
     }
+}
+
+/**
+ * Seksi ADB wireless (v0.4.0): daftar perangkat dikenal/terhubung,
+ * form pair manual (host, port pairing, kode 6 digit), dan form
+ * connect (host, port connect). Di HP satunya: Developer options >
+ * Wireless debugging > Pair device with pairing code. Kode pairing
+ * tidak disimpan dan dibersihkan dari form sesudah dicoba.
+ */
+@Composable
+private fun AdbWirelessCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val devices by AdbWirelessManager.devices.collectAsStateWithLifecycle()
+    var host by remember { mutableStateOf("") }
+    var pairingPort by remember { mutableStateOf("") }
+    var pairingCode by remember { mutableStateOf("") }
+    var connectPort by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var messageError by remember { mutableStateOf(false) }
+
+    LaunchedEffect(context) {
+        withContext(Dispatchers.IO) {
+            AdbWirelessManager.init(context)
+            AdbWirelessManager.devices()
+        }
+    }
+
+    fun runOperation(
+        progress: String,
+        clearCode: Boolean = false,
+        block: () -> String,
+    ) {
+        if (busy) return
+        busy = true
+        messageError = false
+        message = progress
+        scope.launch {
+            try {
+                message = withContext(Dispatchers.IO) { block() }
+            } catch (e: Exception) {
+                messageError = true
+                message = e.message ?: "Operasi ADB gagal."
+            } finally {
+                if (clearCode) pairingCode = ""
+                busy = false
+            }
+        }
+    }
+
+    CardBox {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                "Hubungkan DevMCP ke HP lain Android 11+ lewat " +
+                    "Wireless debugging. Di HP satunya buka Developer " +
+                    "options > Wireless debugging > Pair device with " +
+                    "pairing code, lalu isi host, port pairing, dan " +
+                    "kode 6 digit di bawah. Sesudah pair, sambungkan " +
+                    "memakai port connect dari layar utama Wireless " +
+                    "debugging (beda dari port pairing).",
+                color = TextMuted,
+                fontSize = 12.sp,
+            )
+            if (devices.isEmpty()) {
+                Text(
+                    "Belum ada perangkat ADB dikenal.",
+                    color = TextMuted,
+                    fontSize = 13.sp,
+                )
+            } else {
+                devices.forEach { device ->
+                    AdbDeviceRow(
+                        device = device,
+                        busy = busy,
+                        onConnect = {
+                            runOperation("Menyambungkan ke ${device.serial}...") {
+                                val connected = AdbWirelessManager.connect(
+                                    device.host, device.connectPort
+                                )
+                                "Terhubung ke ${connected.serial}."
+                            }
+                        },
+                        onDisconnect = {
+                            runOperation("Memutuskan ${device.serial}...") {
+                                AdbWirelessManager.disconnect(
+                                    serial = device.serial
+                                )
+                                "Koneksi ke ${device.serial} diputuskan."
+                            }
+                        },
+                        onFillForm = {
+                            host = device.host
+                            messageError = false
+                            message = "Host ${device.host} diisi. Masukkan " +
+                                "port connect dari layar Wireless " +
+                                "debugging HP satunya, lalu Sambung."
+                        },
+                    )
+                }
+            }
+            HorizontalDivider(color = DividerColor)
+            AdbTextField(
+                label = "Host HP satunya (IP/hostname)",
+                value = host,
+                onValueChange = { host = it.trim() },
+                keyboardType = KeyboardType.Uri,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AdbTextField(
+                    label = "Port pairing",
+                    value = pairingPort,
+                    onValueChange = {
+                        pairingPort = it.filter { c -> c.isDigit() }.take(5)
+                    },
+                    keyboardType = KeyboardType.Number,
+                    modifier = Modifier.weight(1f),
+                )
+                AdbTextField(
+                    label = "Kode 6 digit",
+                    value = pairingCode,
+                    onValueChange = {
+                        pairingCode = it.filter { c -> c.isDigit() }.take(6)
+                    },
+                    keyboardType = KeyboardType.NumberPassword,
+                    modifier = Modifier.weight(1f),
+                    password = true,
+                )
+            }
+            UpdateOutlinedButton(
+                text = if (busy) "Memproses..." else "Pair",
+                enabled = !busy && host.isNotBlank() &&
+                    pairingPort.isNotBlank() && pairingCode.length == 6,
+            ) {
+                val targetHost = host
+                val targetPort = pairingPort.toIntOrNull() ?: 0
+                val code = pairingCode
+                runOperation(
+                    "Pairing ke $targetHost:$targetPort...",
+                    clearCode = true,
+                ) {
+                    AdbWirelessManager.pair(targetHost, targetPort, code)
+                    "Pairing ke $targetHost berhasil. Sekarang isi " +
+                        "port connect lalu Sambung."
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AdbTextField(
+                    label = "Port connect",
+                    value = connectPort,
+                    onValueChange = {
+                        connectPort = it.filter { c -> c.isDigit() }.take(5)
+                    },
+                    keyboardType = KeyboardType.Number,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = {
+                        val targetHost = host
+                        val targetPort = connectPort.toIntOrNull() ?: 0
+                        runOperation(
+                            "Menyambungkan ke $targetHost:$targetPort..."
+                        ) {
+                            val connected = AdbWirelessManager.connect(
+                                targetHost, targetPort
+                            )
+                            "Terhubung ke ${connected.serial}."
+                        }
+                    },
+                    enabled = !busy && host.isNotBlank() &&
+                        connectPort.isNotBlank(),
+                    modifier = Modifier.height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Lime,
+                        contentColor = Color.Black,
+                    ),
+                ) {
+                    Text("Sambung", fontWeight = FontWeight.Bold)
+                }
+            }
+            message?.let { text ->
+                Text(
+                    text,
+                    color = if (messageError) ErrorRed else Lime,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdbDeviceRow(
+    device: AdbDevice,
+    busy: Boolean,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit,
+    onFillForm: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                device.serial,
+                color = TextMain,
+                fontSize = 14.sp,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                device.status,
+                color = if (device.connected) Lime else TextMuted,
+                fontSize = 12.sp,
+            )
+            if (!device.connected && !device.lastError.isNullOrBlank()) {
+                Text(
+                    device.lastError,
+                    color = ErrorRed,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        when {
+            device.connected -> TextButton(
+                onClick = onDisconnect,
+                enabled = !busy,
+            ) {
+                Text("Putus", color = ErrorRed, fontSize = 13.sp)
+            }
+            device.connectPort > 0 -> TextButton(
+                onClick = onConnect,
+                enabled = !busy,
+            ) {
+                Text("Sambung", color = Lime, fontSize = 13.sp)
+            }
+            else -> TextButton(
+                onClick = onFillForm,
+                enabled = !busy,
+            ) {
+                Text("Isi form", color = Lime, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdbTextField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    keyboardType: KeyboardType,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+    password: Boolean = false,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        singleLine = true,
+        label = { Text(label, fontSize = 11.sp) },
+        visualTransformation = if (password) {
+            PasswordVisualTransformation()
+        } else {
+            VisualTransformation.None
+        },
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        textStyle = androidx.compose.ui.text.TextStyle(
+            fontSize = 13.sp,
+            color = TextMain,
+            fontFamily = FontFamily.Monospace,
+        ),
+        colors = tokenFieldColors(),
+    )
 }
 
 /**
