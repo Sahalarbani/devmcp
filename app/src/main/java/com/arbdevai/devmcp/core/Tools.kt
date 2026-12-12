@@ -304,7 +304,7 @@ class Tools(
         ),
         ToolDef(
             name = "clipboard",
-            description = "Clipboard HP. action 'get': teks clipboard saat ini (text null + empty true bila kosong). action 'set': isi clipboard dengan text. Android 10+ membatasi akses clipboard dari background; app mencoba izin appop via root, dan bila sistem tetap membatasi, error jelas (bukan hasil kosong palsu). Isi clipboard tidak pernah masuk log.",
+            description = "Clipboard HP. action 'get': teks clipboard saat ini (text null + empty true + note bila kosong; kosong dari background bisa berarti Android membatasi akses). action 'set': isi clipboard dengan text, diverifikasi baca balik; bila tidak terbukti berubah (dibatasi background) = error jelas, bukan sukses palsu. Berfungsi penuh saat app DevMCP di foreground. Isi clipboard tidak pernah masuk log.",
             inputSchema = schema(
                 properties = mapOf(
                     "action" to prop("string", "\"get\" atau \"set\""),
@@ -1490,11 +1490,19 @@ class Tools(
                             "teksnya manual."
                     )
                 }
-                commandLog.logNote("clipboard get -> kosong")
+                commandLog.logNote("clipboard get -> kosong (mungkin dibatasi background)")
                 return JSONObject()
                     .put("text", JSONObject.NULL)
                     .put("length", 0)
                     .put("empty", true)
+                    .put(
+                        "note",
+                        "clipboard terbaca kosong; dari background Android " +
+                            "bisa membatasi baca clipboard (terbukti di " +
+                            "LineageOS 21 walau appop allow), jadi kosong " +
+                            "belum tentu benar-benar kosong. Buka app " +
+                            "DevMCP ke depan layar untuk memastikan."
+                    )
             }
             commandLog.logNote("clipboard get -> ${text.length} karakter")
             return JSONObject()
@@ -1516,22 +1524,28 @@ class Tools(
             } catch (e: Exception) {
                 throw ToolException("set clipboard gagal: ${e.message}")
             }
-            // Verifikasi baca balik bila sistem mengizinkan; set dari
-            // background bisa ditolak diam-diam oleh ClipboardService.
+            // Verifikasi baca balik WAJIB cocok. Tes live v0.3.3 di
+            // LineageOS 21 user: set dari background ditolak diam-diam
+            // ClipboardService walau appop WRITE_CLIPBOARD allow
+            // (verified:false, get tetap kosong). Jadi baca balik yang
+            // tidak cocok — termasuk null — adalah error jelas, bukan
+            // sukses tidak terverifikasi. Teks kosong dikecualikan:
+            // baca balik null/kosong memang hasil yang diharapkan.
             val back = readClipboardText()
-            val verified = back == text
-            if (back != null && !verified) {
-                commandLog.logNote("clipboard set -> isi tidak berubah (dibatasi sistem)")
+            val verified = back == text || (text.isEmpty() && back.isNullOrEmpty())
+            if (!verified) {
+                commandLog.logNote("clipboard set -> tidak terbukti berubah (dibatasi background)")
                 throw ToolException(
-                    "set clipboard ditolak sistem: isi clipboard tidak " +
-                        "berubah (Android 10+ membatasi tulis clipboard " +
-                        "dari background; izin appop WRITE_CLIPBOARD sudah " +
-                        "dicoba via root). Buka app DevMCP ke depan lalu ulangi."
+                    "set clipboard tidak terbukti berubah: Android " +
+                        "membatasi tulis clipboard dari background " +
+                        "(izin appop WRITE_CLIPBOARD via root sudah " +
+                        "dicoba dan terbukti tidak tembus di ROM ini). " +
+                        "Buka app DevMCP ke depan layar lalu ulangi; " +
+                        "selama app di foreground set clipboard berfungsi."
                 )
             }
             commandLog.logNote(
-                "clipboard set -> ${text.length} karakter" +
-                    if (verified) " (terverifikasi)" else " (tidak terverifikasi baca balik)"
+                "clipboard set -> ${text.length} karakter (terverifikasi)"
             )
             return JSONObject()
                 .put("length", text.length)
@@ -1623,17 +1637,24 @@ class Tools(
 
     private class ProcSample(
         val pid: Int,
-        val name: String,
+        var name: String,
         val rssPages: Long,
         val cpuJiffies: Long,
     )
 
     /**
-     * Dua snapshot /proc selang 1 detik dalam satu perintah root,
-     * diparse di Kotlin (comm di stat bisa mengandung spasi/kurung,
-     * jadi field dibaca sesudah ')' terakhir). Nama dari cmdline
-     * token pertama, fallback comm. CPU% gaya top: 100% = satu core
-     * penuh (delta proses / delta total semua core * jumlah core).
+     * Dua snapshot /proc selang 1 detik, diparse di Kotlin (comm di
+     * stat bisa mengandung spasi/kurung, jadi field dibaca sesudah
+     * ')' terakhir). CPU% gaya top: 100% = satu core penuh (delta
+     * proses / delta total semua core * jumlah core).
+     *
+     * v0.3.4 perbaikan kecepatan: versi lama menjalankan loop shell
+     * per proses (cat + tr + echo = 3 fork x ~600 proses x 2
+     * snapshot) dan TIMEOUT 30 detik di Helio G35 HP user. Sekarang
+     * satu `cat /proc/[0-9]*/stat` per snapshot (glob diekspansi
+     * shell, satu proses cat membaca semua file), jadi total hanya
+     * segelintir fork; nama cmdline hanya dibaca untuk kandidat
+     * teratas yang benar-benar ditampilkan (maks limit proses).
      */
     private fun toolProcess(args: JSONObject): JSONObject {
         val action = args.optString("action", "")
@@ -1644,15 +1665,13 @@ class Tools(
             15
         }
         if (limit < 1 || limit > 100) throw ToolException("limit harus 1..100")
-        val snap = "for d in /proc/[0-9]*; do echo \"PID \${d#/proc/}\"; " +
-            "cat \$d/stat 2>/dev/null; " +
-            "tr '\\0' ' ' < \$d/cmdline 2>/dev/null; echo; done"
+        val snap = "cat /proc/[0-9]*/stat 2>/dev/null"
         val cmd = "echo PAGESIZE \$(getconf PAGESIZE 2>/dev/null || echo 4096); " +
             "echo CORES \$(nproc 2>/dev/null || echo 1); " +
             "echo SNAP1; grep '^cpu ' /proc/stat; $snap; " +
             "sleep 1; echo SNAP2; grep '^cpu ' /proc/stat; $snap"
-        val result = RootExec.run(cmd, timeoutSec = 30)
-        if (result.exitCode != 0) {
+        val result = RootExec.run(cmd, timeoutSec = 15)
+        if (result.exitCode != 0 && result.stdout.isBlank()) {
             throw ToolException(
                 "baca /proc gagal (exit ${result.exitCode}): ${result.stderr.trim()}"
             )
@@ -1664,16 +1683,6 @@ class Tools(
         var total2 = 0L
         val first = HashMap<Int, ProcSample>()
         val second = HashMap<Int, ProcSample>()
-        var pendingPid: Int? = null
-        var pendingStat: String? = null
-        fun flush(cmdline: String) {
-            val pid = pendingPid ?: return
-            val stat = pendingStat ?: return
-            val sample = parseProcStat(pid, stat, cmdline) ?: return
-            if (section == 1) first[pid] = sample else if (section == 2) {
-                second[pid] = sample
-            }
-        }
         for (rawLine in result.stdout.lineSequence()) {
             val line = rawLine.trim()
             when {
@@ -1688,21 +1697,43 @@ class Tools(
                         .sumOf { it.toLongOrNull() ?: 0L }
                     if (section == 1) total1 = total else total2 = total
                 }
-                line.startsWith("PID ") -> {
-                    pendingPid = line.removePrefix("PID ").toIntOrNull()
-                    pendingStat = null
-                }
-                pendingPid != null && pendingStat == null && line.isNotEmpty() ->
-                    pendingStat = line
-                pendingPid != null && pendingStat != null -> {
-                    flush(line)
-                    pendingPid = null
-                    pendingStat = null
+                section > 0 && line.isNotEmpty() && line[0].isDigit() -> {
+                    // Baris stat: pid adalah field pertama.
+                    val pid = line.substringBefore(' ').toIntOrNull() ?: continue
+                    val sample = parseProcStat(pid, line, "") ?: continue
+                    if (section == 1) first[pid] = sample else second[pid] = sample
                 }
             }
         }
+        if (second.isEmpty()) {
+            throw ToolException("baca /proc tidak menghasilkan data proses")
+        }
         val deltaTotal = (total2 - total1).coerceAtLeast(1)
         val rows = second.values.sortedByDescending { it.rssPages }.take(limit)
+        // Nama cmdline hanya untuk baris yang ditampilkan (maks
+        // limit proses), bukan semua proses di sistem.
+        if (rows.isNotEmpty()) {
+            val pids = rows.joinToString(" ") { it.pid.toString() }
+            val names = RootExec.run(
+                "for p in $pids; do echo \"PID \$p\"; " +
+                    "tr '\\0' ' ' < /proc/\$p/cmdline 2>/dev/null; echo; done",
+                timeoutSec = 10,
+            )
+            var currentPid: Int? = null
+            for (rawLine in names.stdout.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.startsWith("PID ")) {
+                    currentPid = line.removePrefix("PID ").toIntOrNull()
+                } else if (currentPid != null && line.isNotEmpty()) {
+                    val cmdName = line.split(Regex("\\s+")).firstOrNull()
+                        ?.takeIf { it.isNotEmpty() }
+                    if (cmdName != null) {
+                        rows.firstOrNull { it.pid == currentPid }?.name = cmdName
+                    }
+                    currentPid = null
+                }
+            }
+        }
         val processes = JSONArray()
         for (proc in rows) {
             val before = first[proc.pid]
