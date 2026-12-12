@@ -42,6 +42,10 @@ class Settings(context: Context) {
         get() = prefs.getBoolean(KEY_BATTERY_ASKED, false)
         set(value) = prefs.edit().putBoolean(KEY_BATTERY_ASKED, value).apply()
 
+    var storagePermissionAsked: Boolean
+        get() = prefs.getBoolean(KEY_STORAGE_ASKED, false)
+        set(value) = prefs.edit().putBoolean(KEY_STORAGE_ASKED, value).apply()
+
     companion object {
         const val PORT = 8000
         private const val KEY_MCP_TOKEN = "mcp_token"
@@ -50,5 +54,6 @@ class Settings(context: Context) {
         private const val KEY_AUTO_STOP = "auto_stop"
         private const val KEY_AUTO_STOP_MINUTES = "auto_stop_minutes"
         private const val KEY_BATTERY_ASKED = "battery_asked"
+        private const val KEY_STORAGE_ASKED = "storage_asked"
     }
 }

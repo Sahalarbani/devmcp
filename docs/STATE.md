@@ -2,6 +2,27 @@
 
 ## Status
 
+- v0.2.5 (vc8): folder kerja lokal /sdcard/DevMCP (permintaan user:
+  folder khusus hasil kerja agen, gampang dibuka dari file manager).
+  Saat Start service menentukan folder kerja: bila izin akses semua
+  file (MANAGE_EXTERNAL_STORAGE) diberikan, baseDir = /sdcard/DevMCP
+  (subfolder logs/, logs/jobs/, screencaps/, recordings/, ui_dumps/
+  dibuat saat Start; mkdir app, fallback root shell mkdir+chmod bila
+  gagal). Semua path relatif tool file (read_file, write_file,
+  read_file_chunk, write_file_chunk, list_dir, tail_log) dan cwd
+  default exec/exec_bg resolve ke folder kerja; default screencap
+  screencaps/, screenrecord recordings/, ui_dump ui_dumps/;
+  commands.log di logs/commands.log (format identik; path tail_log
+  untuk dorongan log terminal sekarang "logs/commands.log" relatif
+  folder kerja), job log di logs/jobs/. App menulis langsung lewat
+  java.io.File dengan izin itu (jalur andal); token file + bundel CA
+  tetap di filesDir privat. Izin diminta sekali saat Start (buka
+  pengaturan sistem) + kartu penjelasan bahasa Indonesia dan tombol
+  "Beri izin akses semua file" di UI selama belum diberikan. User
+  menolak/belum memberi: fallback baseDir filesDir + peringatan jelas
+  di log, Start tidak gagal. UI status menampilkan path folder kerja
+  + tombol "Buka folder" (intent DocumentsProvider). File lama di
+  filesDir/devbox-mcp tidak dimigrasi. Belum terbukti di HP.
 - v0.2.4 (vc7): fix ui_dump. Tunnel v0.2.3 TERSAMBUNG di HP user dan
   13 tool terverifikasi live dari klien; satu yang gagal ui_dump:
   "XML hierarchy tidak bisa diparse: Unexpected token (position:TEXT
@@ -118,6 +139,8 @@
 
 ## Belum terbukti (butuh tes HP user)
 
+- Folder kerja /sdcard/DevMCP v0.2.5 (izin akses semua file, tombol
+  Buka folder, fallback filesDir bila izin ditolak).
 - Tool selain 13 yang terverifikasi live (termasuk ui_dump sesudah
   fix v0.2.4).
 - Autostart boot, auto-stop, notifikasi Stop.

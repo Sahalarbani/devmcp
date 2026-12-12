@@ -13,10 +13,14 @@ import java.util.Locale
  *   ---
  * dan baris catatan "[HH:MM:SS] <catatan>" untuk exec_bg.
  * Format ini dibaca parser dorongan log terminal, jangan diubah.
+ *
+ * baseDir adalah folder kerja (/sdcard/DevMCP bila izin akses semua
+ * file diberikan, filesDir bila fallback), jadi log ada di
+ * <folder kerja>/logs/commands.log dan job log di logs/jobs/.
  */
 class CommandLog(private val baseDir: File) {
-    val logFile: File = File(baseDir, "devbox-mcp/logs/commands.log")
-    val jobsDir: File = File(baseDir, "devbox-mcp/logs/jobs")
+    val logFile: File = File(baseDir, "logs/commands.log")
+    val jobsDir: File = File(baseDir, "logs/jobs")
 
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
     private val stampFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)

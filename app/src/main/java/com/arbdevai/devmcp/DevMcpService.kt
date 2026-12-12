@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -25,6 +26,7 @@ import com.arbdevai.devmcp.core.Settings
 import com.arbdevai.devmcp.core.Tools
 import com.arbdevai.devmcp.core.TunnelManager
 import com.arbdevai.devmcp.core.TunnelState
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -101,7 +103,8 @@ class DevMcpService : Service() {
                     )
                     return@launch
                 }
-                val baseDir = filesDir
+                val baseDir = resolveWorkDir()
+                ServerState.update { it.copy(workDirPath = baseDir.absolutePath) }
                 val commandLog = CommandLog(baseDir)
                 commandLog.ensureExists()
                 val shell = RootShell(cacheDir, baseDir)
@@ -153,6 +156,68 @@ class DevMcpService : Service() {
                 starting = false
             }
         }
+    }
+
+    /**
+     * Tentukan folder kerja saat Start.
+     *
+     * Bila izin akses semua file (MANAGE_EXTERNAL_STORAGE) diberikan,
+     * folder kerja adalah /sdcard/DevMCP: semua path relatif tool
+     * file, cwd default exec/exec_bg, commands.log, screencap, dan
+     * rekaman resolve ke sana, dan user bisa membuka isinya dari file
+     * manager biasa tanpa root. App menulis langsung lewat
+     * java.io.File — izin itulah yang membuat penulisan andal; root
+     * shell hanya dipakai membuat folder bila mkdir app gagal (mis.
+     * folder lama milik root).
+     *
+     * Bila izin belum diberikan/ditolak: fallback ke filesDir seperti
+     * versi sebelumnya + peringatan jelas di log. Start tidak pernah
+     * gagal gara-gara folder kerja. Token file + bundel CA tetap di
+     * filesDir privat (TunnelManager), tidak ikut pindah.
+     */
+    private fun resolveWorkDir(): File {
+        val granted = Build.VERSION.SDK_INT >= 30 &&
+            Environment.isExternalStorageManager()
+        if (!granted) {
+            ServerState.log(
+                "PERINGATAN: izin akses semua file belum diberikan, folder " +
+                    "kerja fallback ke penyimpanan privat app " +
+                    "(${filesDir.absolutePath}). Beri izin lewat tombol di " +
+                    "UI supaya hasil kerja tersimpan di $WORK_DIR_PATH " +
+                    "dan bisa dibuka dari file manager."
+            )
+            return filesDir
+        }
+        val dir = File(WORK_DIR_PATH)
+        val subdirs = listOf("", "logs", "logs/jobs", "screencaps", "recordings", "ui_dumps")
+        fun allReady(): Boolean = subdirs.all { sub ->
+            val d = if (sub.isEmpty()) dir else File(dir, sub)
+            d.isDirectory && d.canWrite()
+        }
+        for (sub in subdirs) {
+            val d = if (sub.isEmpty()) dir else File(dir, sub)
+            if (!d.isDirectory) d.mkdirs()
+        }
+        if (!allReady()) {
+            val paths = subdirs.joinToString(" ") { sub ->
+                if (sub.isEmpty()) WORK_DIR_PATH else "$WORK_DIR_PATH/$sub"
+            }
+            try {
+                RootExec.run("mkdir -p $paths; chmod 777 $paths", timeoutSec = 15)
+            } catch (e: Exception) {
+                ServerState.log("gagal membuat folder kerja lewat root: ${e.message}")
+            }
+        }
+        if (allReady()) {
+            ServerState.log("folder kerja: ${dir.absolutePath}")
+            return dir
+        }
+        ServerState.log(
+            "PERINGATAN: $WORK_DIR_PATH tidak bisa ditulis walau izin " +
+                "akses semua file diberikan; folder kerja fallback ke " +
+                filesDir.absolutePath
+        )
+        return filesDir
     }
 
     private fun failStart(message: String) {
@@ -287,6 +352,8 @@ class DevMcpService : Service() {
     companion object {
         const val ACTION_START = "com.arbdevai.devmcp.action.START"
         const val ACTION_STOP = "com.arbdevai.devmcp.action.STOP"
+        /** Folder kerja lokal di penyimpanan bersama (dibuka file manager). */
+        const val WORK_DIR_PATH = "/sdcard/DevMCP"
         private const val CHANNEL_ID = "devmcp_service"
         private const val NOTIFICATION_ID = 1001
 

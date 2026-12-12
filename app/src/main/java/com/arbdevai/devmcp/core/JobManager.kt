@@ -10,7 +10,7 @@ import org.json.JSONObject
 /**
  * Background job (exec_bg) dengan semantik sama seperti server Python:
  * job_id "<epoch>-<8 hex>", output gabungan stdout+stderr ke
- * devbox-mcp/logs/jobs/<job_id>.log, penanda akhir "[exit N]" ditulis
+ * <folder kerja>/logs/jobs/<job_id>.log, penanda akhir "[exit N]" ditulis
  * watcher saat job selesai, "[killed]" ditulis job_kill.
  */
 class JobManager(

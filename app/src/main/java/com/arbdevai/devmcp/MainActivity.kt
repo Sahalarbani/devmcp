@@ -1,12 +1,15 @@
 package com.arbdevai.devmcp
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.PowerManager
+import android.provider.DocumentsContract
 import android.provider.Settings as AndroidSettings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -49,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -69,6 +73,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.arbdevai.devmcp.core.ServerState
 import com.arbdevai.devmcp.core.Settings
@@ -127,6 +134,20 @@ private fun DevMcpScreen() {
         ActivityResultContracts.RequestPermission()
     ) { /* service tetap jalan walau izin ditolak */ }
 
+    // Izin akses semua file untuk folder kerja /sdcard/DevMCP; dibaca
+    // ulang tiap UI resume (user baru balik dari pengaturan sistem).
+    var storageGranted by remember { mutableStateOf(isStorageGranted()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                storageGranted = isStorageGranted()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     fun onStart() {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(
@@ -136,7 +157,12 @@ private fun DevMcpScreen() {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         val pm = context.getSystemService(PowerManager::class.java)
-        if (!pm.isIgnoringBatteryOptimizations(context.packageName) &&
+        if (!isStorageGranted() && !settings.storagePermissionAsked) {
+            // Minta izin folder kerja sekali; service tetap Start
+            // (fallback filesDir) walau user belum memberi izin.
+            settings.storagePermissionAsked = true
+            openStorageSettings(context)
+        } else if (!pm.isIgnoringBatteryOptimizations(context.packageName) &&
             !settings.batteryExemptionAsked
         ) {
             settings.batteryExemptionAsked = true
@@ -226,6 +252,10 @@ private fun DevMcpScreen() {
                 Text(error, color = ErrorRed, fontSize = 12.sp)
             }
 
+            if (!storageGranted) {
+                StoragePermissionCard(onGrantClick = { openStorageSettings(context) })
+            }
+
             SettingsCard(
                 mcpToken = mcpToken,
                 onMcpTokenChange = { value ->
@@ -277,8 +307,94 @@ private fun DevMcpScreen() {
     }
 }
 
+/** True bila izin akses semua file (folder kerja /sdcard/DevMCP) diberikan. */
+private fun isStorageGranted(): Boolean =
+    Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()
+
+/** Buka pengaturan sistem "Akses semua file" untuk DevMCP. */
+private fun openStorageSettings(context: Context) {
+    try {
+        context.startActivity(
+            Intent(
+                AndroidSettings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            )
+        )
+    } catch (e: Exception) {
+        try {
+            context.startActivity(
+                Intent(AndroidSettings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+            )
+        } catch (e2: Exception) {
+            ServerState.log("gagal membuka setting izin file: ${e2.message}")
+        }
+    }
+}
+
+/** Buka folder kerja di file manager lewat DocumentsProvider eksternal. */
+private fun openWorkFolder(context: Context, path: String) {
+    if (!path.startsWith("/sdcard/")) {
+        Toast.makeText(
+            context,
+            "Folder kerja fallback di penyimpanan privat app, " +
+                "tidak bisa dibuka file manager. Beri izin akses semua file dulu.",
+            Toast.LENGTH_LONG,
+        ).show()
+        return
+    }
+    val relative = path.removePrefix("/sdcard/")
+    val uri = DocumentsContract.buildDocumentUri(
+        "com.android.externalstorage.documents",
+        "primary:$relative",
+    )
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, "vnd.android.document/directory")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    try {
+        context.startActivity(intent)
+    } catch (e: Exception) {
+        Toast.makeText(
+            context,
+            "Tidak bisa membuka $path (folder belum dibuat? tekan Start dulu)",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+}
+
+@Composable
+private fun StoragePermissionCard(onGrantClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Surface, RoundedCornerShape(10.dp))
+            .border(1.dp, Border, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            "Folder kerja /sdcard/DevMCP",
+            color = TextMain,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            "Beri izin akses semua file supaya hasil kerja agen (file, " +
+                "screencap, rekaman, log) tersimpan di /sdcard/DevMCP dan " +
+                "bisa dibuka dari file manager. Tanpa izin ini folder " +
+                "kerja fallback ke penyimpanan privat app.",
+            color = TextMuted,
+            fontSize = 12.sp,
+        )
+        TextButton(onClick = onGrantClick) {
+            Text("Beri izin akses semua file", color = Lime, fontSize = 12.sp)
+        }
+    }
+}
+
 @Composable
 private fun StatusCard(status: com.arbdevai.devmcp.core.ServerStatus) {
+    val context = LocalContext.current
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(status.running) {
         while (status.running) {
@@ -315,6 +431,30 @@ private fun StatusCard(status: com.arbdevai.devmcp.core.ServerStatus) {
         StatusRow("Tunnel", tunnelText)
         StatusRow("Root", rootText)
         StatusRow("Job background", status.jobsRunning.toString())
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Folder kerja", color = TextMuted, fontSize = 12.sp, modifier = Modifier.width(120.dp))
+            Text(
+                status.workDirPath.ifEmpty { DevMcpService.WORK_DIR_PATH },
+                color = TextMain,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = {
+                    openWorkFolder(
+                        context,
+                        status.workDirPath.ifEmpty { DevMcpService.WORK_DIR_PATH },
+                    )
+                },
+            ) {
+                Text("Buka folder", color = Lime, fontSize = 12.sp)
+            }
+        }
     }
 }
 

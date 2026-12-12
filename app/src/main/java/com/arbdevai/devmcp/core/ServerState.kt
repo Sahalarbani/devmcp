@@ -18,6 +18,9 @@ data class ServerStatus(
     val rootOk: Boolean? = null,
     val jobsRunning: Int = 0,
     val lastError: String? = null,
+    // Folder kerja aktif (diisi service saat Start): /sdcard/DevMCP
+    // bila izin akses semua file diberikan, filesDir bila fallback.
+    val workDirPath: String = "",
 )
 
 /**

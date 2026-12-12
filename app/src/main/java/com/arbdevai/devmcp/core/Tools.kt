@@ -167,7 +167,7 @@ class Tools(
             description = "Capture the phone screen to a PNG file. Returns the path and size; download it with read_file_chunk.",
             inputSchema = schema(
                 properties = mapOf(
-                    "path" to prop("string", "Destination path; default devbox-mcp/screencaps/screencap-<timestamp>-<rand>.png"),
+                    "path" to prop("string", "Destination path; default screencaps/screencap-<timestamp>-<rand>.png"),
                 ),
                 required = emptyList(),
             ),
@@ -222,7 +222,7 @@ class Tools(
             inputSchema = schema(
                 properties = mapOf(
                     "duration" to prop("integer", "Durasi detik, 1..180, default 10"),
-                    "path" to prop("string", "Destination path; default devbox-mcp/recordings/rec-<timestamp>-<rand>.mp4"),
+                    "path" to prop("string", "Destination path; default recordings/rec-<timestamp>-<rand>.mp4"),
                 ),
                 required = emptyList(),
             ),
@@ -506,7 +506,7 @@ class Tools(
     private fun toolScreencap(args: JSONObject): JSONObject {
         val dest = resolve(
             args.optString("path", "").ifEmpty {
-                "devbox-mcp/screencaps/screencap-${stamp()}-${randomHex(3)}.png"
+                "screencaps/screencap-${stamp()}-${randomHex(3)}.png"
             }
         )
         dest.parentFile?.mkdirs()
@@ -679,7 +679,7 @@ class Tools(
                     "Awal XML: ${dumpSnippet(xmlText)}"
             )
         }
-        val dest = resolve("devbox-mcp/ui_dumps/ui-${stamp()}-${randomHex(3)}.xml")
+        val dest = resolve("ui_dumps/ui-${stamp()}-${randomHex(3)}.xml")
         dest.parentFile?.mkdirs()
         dest.writeText(xmlText)
         commandLog.logNote(
@@ -797,7 +797,7 @@ class Tools(
         val awake = "mWakefulness=Awake" in power.stdout
         val dest = resolve(
             args.optString("path", "").ifEmpty {
-                "devbox-mcp/recordings/rec-${stamp()}-${randomHex(3)}.mp4"
+                "recordings/rec-${stamp()}-${randomHex(3)}.mp4"
             }
         )
         dest.parentFile?.mkdirs()
