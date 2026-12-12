@@ -769,7 +769,7 @@ object AdbWirelessManager {
  * AbsAdbConnectionManager DevMCP: kunci dari AdbKeyStore privat,
  * nama perangkat "DevMCP" (yang tampil di HP satunya saat pairing).
  */
-private class DevMcpAdbConnectionManager(
+internal class DevMcpAdbConnectionManager(
     context: Context,
 ) : AbsAdbConnectionManager() {
     private val appContext = context.applicationContext
