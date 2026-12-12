@@ -20,6 +20,9 @@ class JobManager(
     private class Job(
         val process: Process,
         val logFile: File,
+        // PID shell job (dari pidfile echo \u0024\u0024), untuk kill pohon proses.
+        // Process.pid() tidak ada di android.jar.
+        val pid: Long,
         val killed: AtomicBoolean = AtomicBoolean(false),
     )
 
@@ -35,7 +38,10 @@ class JobManager(
         logFile.writeText("")
         val script = File(cacheDir, "job-$jobId.sh")
         script.writeText(command + "\n")
-        val shellLine = "cd ${shellQuote(cwd.absolutePath)} 2>/dev/null; " +
+        val pidFile = File(cacheDir, "job-$jobId.pid")
+        pidFile.delete()
+        val shellLine = "echo \u0024\u0024 > ${shellQuote(pidFile.absolutePath)}; " +
+            "cd ${shellQuote(cwd.absolutePath)} 2>/dev/null; " +
             "exec sh ${shellQuote(script.absolutePath)} " +
             ">>${shellQuote(logFile.absolutePath)} 2>&1"
         val proc = try {
@@ -43,7 +49,17 @@ class JobManager(
         } catch (e: Exception) {
             throw ToolException("gagal menjalankan su: ${e.message}")
         }
-        val job = Job(proc, logFile)
+        // Tunggu pidfile ditulis shell job (maks ~2 detik).
+        var jobPid = -1L
+        for (attempt in 0 until 40) {
+            if (pidFile.isFile) {
+                jobPid = pidFile.readText().trim().toLongOrNull() ?: -1L
+                if (jobPid > 0) break
+            }
+            if (!proc.isAlive) break
+            Thread.sleep(50)
+        }
+        val job = Job(proc, logFile, jobPid)
         jobs[jobId] = job
         Thread {
             try {
@@ -59,16 +75,17 @@ class JobManager(
                 // watcher tidak boleh menggagalkan apa pun
             } finally {
                 script.delete()
+                pidFile.delete()
                 ServerState.update { it.copy(jobsRunning = runningCount()) }
             }
         }.apply { isDaemon = true; name = "devmcp-job-$jobId"; start() }
         commandLog.logNote(
-            "$ (bg $jobId) $command\n[background, pid ${proc.pid()}, log ${logFile.absolutePath}]"
+            "$ (bg $jobId) $command\n[background, pid $jobPid, log ${logFile.absolutePath}]"
         )
         ServerState.update { it.copy(jobsRunning = runningCount()) }
         return JSONObject()
             .put("job_id", jobId)
-            .put("pid", proc.pid())
+            .put("pid", jobPid)
             .put("log", logFile.absolutePath)
     }
 
@@ -144,11 +161,11 @@ class JobManager(
                 .put("exit_code", rc)
         }
         job.killed.set(true)
-        ProcessTree.killTree(job.process.pid(), force = false)
+        if (job.pid > 0) ProcessTree.killTree(job.pid, force = false)
         job.process.destroy()
         val exited = job.process.waitFor(2, TimeUnit.SECONDS)
         if (!exited) {
-            ProcessTree.killTree(job.process.pid(), force = true)
+            if (job.pid > 0) ProcessTree.killTree(job.pid, force = true)
             job.process.destroyForcibly()
             job.process.waitFor()
         }

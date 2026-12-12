@@ -89,7 +89,7 @@ class TunnelManager(private val context: Context) {
         ServerState.update {
             it.copy(tunnelState = TunnelState.MENYAMBUNG, tunnelConnections = 0)
         }
-        ServerState.log("tunnel menyambung (pid ${proc.pid()})")
+        ServerState.log("tunnel menyambung")
         Thread { readLog(proc) }
             .apply { isDaemon = true; name = "devmcp-tunnel-log"; start() }
         Thread { watch(proc) }

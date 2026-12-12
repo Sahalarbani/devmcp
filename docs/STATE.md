@@ -23,4 +23,7 @@
 
 ## Pola kegagalan CI
 
-- (belum ada)
+- Run 48986800165: `Process.pid()` unresolved — method itu tidak ada di
+  android.jar (stub SDK), walau ada di JDK. PID proses anak harus dibaca
+  dari shell itu sendiri (`echo $$` lewat marker/pidfile), bukan dari
+  objek Process. Jangan pakai refleksi field `pid` (hidden API).

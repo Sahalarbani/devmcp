@@ -133,6 +133,9 @@ class RootShell(private val cacheDir: File, private val homeDir: File) {
     private var process: Process? = null
     private var writer: BufferedWriter? = null
     private var lines: LinkedBlockingQueue<String>? = null
+    // PID shell su, dibaca dari shell itu sendiri (echo \u0024\u0024) karena
+    // Process.pid() tidak ada di android.jar.
+    private var shellPid: Long = -1
 
     suspend fun exec(command: String, cwd: File, timeoutSec: Int): ExecResult {
         return mutex.withLock { execLocked(command, cwd, timeoutSec) }
@@ -144,9 +147,10 @@ class RootShell(private val cacheDir: File, private val homeDir: File) {
         writer = null
         lines = null
         if (proc != null && proc.isAlive) {
-            ProcessTree.killTree(proc.pid(), force = false)
+            if (shellPid > 0) ProcessTree.killTree(shellPid, force = false)
             proc.destroy()
         }
+        shellPid = -1
     }
 
     private fun ensureStarted() {
@@ -178,18 +182,20 @@ class RootShell(private val cacheDir: File, private val homeDir: File) {
         // Inisialisasi environment + verifikasi root dalam satu perintah.
         val init = execLocked(
             "export PATH=/system/bin:/system/xbin:/vendor/bin:/sbin:\$PATH; " +
-                "export HOME=${shellQuote(homeDir.absolutePath)}; export TERM=dumb; id -u",
+                "export HOME=${shellQuote(homeDir.absolutePath)}; export TERM=dumb; id -u; echo \u0024\u0024",
             homeDir,
             timeoutSec = 20,
             alreadyLocked = true,
         )
-        if (init.stdout.trim() != "0") {
+        val initLines = init.stdout.trim().lines()
+        if (initLines.firstOrNull() != "0") {
             shutdown()
             throw ToolException(
-                "akses root ditolak (uid terbaca '${init.stdout.trim()}'). " +
+                "akses root ditolak (uid terbaca '${initLines.firstOrNull() ?: ""}'). " +
                     "Izinkan DevMCP di Magisk lalu coba Start lagi."
             )
         }
+        shellPid = initLines.getOrNull(1)?.trim()?.toLongOrNull() ?: -1
     }
 
     private fun execLocked(
@@ -228,8 +234,9 @@ class RootShell(private val cacheDir: File, private val homeDir: File) {
                 val remaining = deadline - System.currentTimeMillis()
                 if (remaining <= 0) {
                     // Timeout: matikan pohon proses, shell dibuat ulang nanti.
-                    ProcessTree.killTree(proc.pid(), force = true)
+                    if (shellPid > 0) ProcessTree.killTree(shellPid, force = true)
                     proc.destroyForcibly()
+                    shellPid = -1
                     process = null
                     writer = null
                     lines = null
@@ -238,6 +245,7 @@ class RootShell(private val cacheDir: File, private val homeDir: File) {
                 val received = queue.poll(minOf(remaining, 200L), TimeUnit.MILLISECONDS)
                     ?: continue
                 if (received == POISON) {
+                    shellPid = -1
                     process = null
                     writer = null
                     lines = null
