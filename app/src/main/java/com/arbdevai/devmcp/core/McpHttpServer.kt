@@ -20,16 +20,32 @@ import java.util.concurrent.Executors
 import org.json.JSONObject
 
 /**
- * Server HTTP MCP (Streamable HTTP, JSON-RPC 2.0, protokol 2025-03-26),
- * perilaku sama persis dengan server Python lama:
+ * Server HTTP MCP resmi (Streamable HTTP stateless, JSON-RPC 2.0),
+ * v0.5.0. Sebelumnya subset MCP 2025-03-26 yang sama bentuknya
+ * dengan klien agen lama (devbox-mcp.py); v0.5.0 melengkapinya ke
+ * spec supaya klien MCP standar lain (Claude Code, agent CLI lain)
+ * bisa nyambung langsung, tanpa mengubah perilaku jalur lama:
  *  - GET /health terbuka (status, version, tools, + info perangkat)
- *  - POST /mcp wajib Authorization: Bearer <token>
- *  - initialize / ping / tools/list / tools/call / notifications -> 202
+ *  - POST /mcp wajib Authorization: Bearer <token MCP>
+ *  - initialize (negosiasi protocolVersion 2025-03-26 / 2025-06-18 /
+ *    2025-11-25), ping, tools/list, tools/call, notifications -> 202
+ *    tanpa body; batch JSON-RPC (spec 2025-03-26) diterima
+ *  - stateless: tanpa Mcp-Session-Id, GET/DELETE /mcp -> 405
+ *    (tidak ada stream SSE server->client)
+ *  - error tool = hasil isError, bukan error JSON-RPC; error
+ *    JSON-RPC hanya parse (-32700), request tidak valid (-32600),
+ *    method tidak dikenal (-32601), params tidak valid (-32602,
+ *    termasuk tool tidak dikenal)
+ *  - header MCP-Protocol-Version dicek longgar: versi dikenal
+ *    diterima, versi asing tetap dilayani (negosiasi resmi terjadi
+ *    di initialize) supaya klien lebih baru tidak langsung putus
  *  - SETIAP respons memakai header Connection: close. cloudflared kadang
  *    memakai ulang koneksi keep-alive ke origin dan request berikutnya
  *    tercampur sisa body request sebelumnya (desync 501 terbukti di
  *    lapangan); menutup koneksi tiap respons menghilangkan itu.
  * Server hanya listen di 127.0.0.1; eksposur internet hanya lewat tunnel.
+ * Gerbang read-only/toggle keamanan berlaku sama untuk semua klien
+ * karena tools/call selalu lewat Tools.call yang sama.
  */
 class McpHttpServer(
     private val context: Context,
@@ -129,6 +145,14 @@ class McpHttpServer(
             method == "GET" && path == "/health" ->
                 sendJson(socket, 200, healthPayload())
             method == "POST" && path == "/mcp" -> handleMcp(socket, headers, body)
+            // Stateless tanpa SSE: GET (stream server->client) dan
+            // DELETE (akhiri sesi) tidak didukung -> 405 sesuai spec.
+            path == "/mcp" -> sendBytes(
+                socket, 405, "application/json",
+                JSONObject().put("error", "method not allowed: server MCP stateless, gunakan POST")
+                    .toString().toByteArray(Charsets.UTF_8),
+                extraHeaders = mapOf("Allow" to "POST"),
+            )
             else -> sendJson(socket, 404, JSONObject().put("error", "not found"))
         }
     }
@@ -141,35 +165,59 @@ class McpHttpServer(
             sendJson(socket, 401, JSONObject().put("error", "unauthorized"))
             return
         }
-        val request = try {
-            JSONObject(String(body, Charsets.UTF_8).ifEmpty { "{}" })
-        } catch (e: Exception) {
-            sendJson(socket, 400, JSONObject().put("error", "invalid JSON"))
-            return
-        }
-        val result: JSONObject?
+        // Header MCP-Protocol-Version (spec 2025-06-18+) dicek longgar:
+        // tidak ada / versi dikenal / versi asing semua dilayani;
+        // negosiasi resmi terjadi di initialize. Menolak versi asing
+        // dengan 400 akan memutus klien yang lebih baru dari server.
+        val text = String(body, Charsets.UTF_8).trim()
+        val single: JSONObject?
+        val batch: org.json.JSONArray?
         try {
-            result = handleRpc(request)
+            if (text.startsWith("[")) {
+                batch = org.json.JSONArray(text)
+                single = null
+            } else {
+                single = JSONObject(text.ifEmpty { "{}" })
+                batch = null
+            }
         } catch (e: Exception) {
-            val error = JSONObject()
-                .put("jsonrpc", "2.0")
-                .put("id", request.opt("id") ?: JSONObject.NULL)
-                .put(
-                    "error",
-                    JSONObject().put("code", -32601).put("message", e.message ?: "error")
+            // Parse error JSON-RPC: HTTP 400 + code -32700, id null.
+            sendJson(socket, 400, rpcError(JSONObject.NULL, -32700, "Parse error"))
+            return
+        }
+        if (batch != null) {
+            // Batch JSON-RPC (diizinkan spec 2025-03-26, dihapus di
+            // 2025-06-18; klien lama/standar sekarang tidak memakainya,
+            // diterima supaya klien lama lain tidak putus).
+            if (batch.length() == 0) {
+                sendJson(socket, 400, rpcError(JSONObject.NULL, -32600, "Invalid Request: batch kosong"))
+                return
+            }
+            val responses = org.json.JSONArray()
+            for (i in 0 until batch.length()) {
+                val item = batch.optJSONObject(i)
+                if (item == null) {
+                    responses.put(rpcError(JSONObject.NULL, -32600, "Invalid Request"))
+                } else {
+                    dispatch(item)?.let { responses.put(it) }
+                }
+            }
+            if (responses.length() == 0) {
+                sendBytes(socket, 202, "application/json", ByteArray(0))
+            } else {
+                sendBytes(
+                    socket, 200, "application/json",
+                    responses.toString().toByteArray(Charsets.UTF_8)
                 )
-            sendJson(socket, 200, error)
+            }
             return
         }
-        if (result == null) {
-            // Notification: tidak ada body respons per MCP.
-            sendJson(socket, 202, JSONObject())
+        val response = dispatch(single!!)
+        if (response == null) {
+            // Notification: 202 tanpa body per spec.
+            sendBytes(socket, 202, "application/json", ByteArray(0))
             return
         }
-        val response = JSONObject()
-            .put("jsonrpc", "2.0")
-            .put("id", request.opt("id") ?: JSONObject.NULL)
-            .put("result", result)
         val accept = headers["accept"] ?: ""
         val firstAccept = accept.split(",").firstOrNull()?.trim() ?: ""
         if (accept.contains("text/event-stream") && firstAccept != "application/json") {
@@ -180,28 +228,99 @@ class McpHttpServer(
         sendJson(socket, 200, response)
     }
 
-    private fun handleRpc(request: JSONObject): JSONObject? {
+    private fun rpcError(id: Any, code: Int, message: String): JSONObject =
+        JSONObject()
+            .put("jsonrpc", "2.0")
+            .put("id", id)
+            .put("error", JSONObject().put("code", code).put("message", message))
+
+    private fun rpcResult(id: Any, result: JSONObject): JSONObject =
+        JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", result)
+
+    /**
+     * Satu pesan JSON-RPC -> pesan respons, atau null untuk
+     * notification (tidak ada respons). Jalur klien lama tidak
+     * berubah: id diteruskan apa adanya, hasil tools/call tetap
+     * content[0].text berisi JSON + isError.
+     */
+    private fun dispatch(request: JSONObject): JSONObject? {
+        val id: Any = if (request.has("id")) request.opt("id") ?: JSONObject.NULL
+            else JSONObject.NULL
         val method = request.optString("method", "")
+        if (method.startsWith("notifications/")) return null
+        if (method.isEmpty()) {
+            return rpcError(id, -32600, "Invalid Request: method kosong")
+        }
+        val jsonrpc = request.optString("jsonrpc", "")
+        if (jsonrpc.isNotEmpty() && jsonrpc != "2.0") {
+            return rpcError(id, -32600, "Invalid Request: jsonrpc harus 2.0")
+        }
         val params = request.optJSONObject("params") ?: JSONObject()
+        return try {
+            rpcResult(id, handleRpc(method, params))
+        } catch (e: RpcException) {
+            rpcError(id, e.code, e.message ?: "error")
+        } catch (e: Exception) {
+            rpcError(id, -32603, e.message ?: "Internal error")
+        }
+    }
+
+    private class RpcException(val code: Int, message: String) : Exception(message)
+
+    private fun handleRpc(method: String, params: JSONObject): JSONObject {
         return when (method) {
             "initialize" -> JSONObject()
-                .put("protocolVersion", PROTOCOL_VERSION)
-                .put("capabilities", JSONObject().put("tools", JSONObject()))
+                .put(
+                    "protocolVersion",
+                    negotiateProtocolVersion(params.optString("protocolVersion", ""))
+                )
+                .put(
+                    "capabilities",
+                    JSONObject().put(
+                        "tools",
+                        JSONObject().put("listChanged", false)
+                    )
+                )
                 .put(
                     "serverInfo",
                     JSONObject()
                         .put("name", "devmcp")
+                        .put("title", "DevMCP (HP Android user)")
                         .put("version", BuildConfig.VERSION_NAME)
                 )
-            "notifications/initialized", "notifications/cancelled" -> null
+                .put(
+                    "instructions",
+                    "DevMCP menjalankan tool di HP Android user (root shell, " +
+                        "file di folder kerja /sdcard/DevMCP, UI automation, " +
+                        "ADB wireless ke HP lain). Path relatif tool file " +
+                        "resolve ke folder kerja. Mode read-only / toggle " +
+                        "keamanan di app bisa menolak tool pengubah keadaan " +
+                        "dengan isError berisi alasannya."
+                )
             "ping" -> JSONObject()
             "tools/list" -> JSONObject().put("tools", tools.listJson())
+            // Capability resources/prompts tidak dideklarasikan, tapi
+            // daftar kosong lebih ramah daripada error untuk klien yang
+            // tetap memprobe-nya.
+            "resources/list" -> JSONObject().put("resources", org.json.JSONArray())
+            "resources/templates/list" ->
+                JSONObject().put("resourceTemplates", org.json.JSONArray())
+            "prompts/list" -> JSONObject().put("prompts", org.json.JSONArray())
             "tools/call" -> {
                 val name = params.optString("name", "")
-                // Tool tidak dikenal = error JSON-RPC (bukan isError),
-                // sama seperti server lama.
-                if (!tools.has(name)) throw ToolException("tool tidak dikenal: $name")
-                val arguments = params.optJSONObject("arguments") ?: JSONObject()
+                if (name.isEmpty()) {
+                    throw RpcException(-32602, "Invalid params: name kosong")
+                }
+                // Tool tidak dikenal = error JSON-RPC -32602 (invalid
+                // params), bukan isError, sesuai spec.
+                if (!tools.has(name)) {
+                    throw RpcException(-32602, "tool tidak dikenal: $name")
+                }
+                val arguments = when {
+                    !params.has("arguments") || params.isNull("arguments") -> JSONObject()
+                    else -> params.optJSONObject("arguments")
+                        ?: throw RpcException(-32602, "Invalid params: arguments harus object")
+                }
                 try {
                     val result = tools.call(name, arguments)
                     JSONObject()
@@ -211,6 +330,10 @@ class McpHttpServer(
                                 JSONObject().put("type", "text").put("text", result.toString())
                             )
                         )
+                        // structuredContent (spec 2025-06-18): objek
+                        // hasil yang sama, untuk klien standar yang
+                        // memparse-nya; klien lama membaca content text.
+                        .put("structuredContent", result)
                         .put("isError", false)
                 } catch (e: Exception) {
                     JSONObject()
@@ -226,8 +349,22 @@ class McpHttpServer(
                         .put("isError", true)
                 }
             }
-            else -> throw ToolException("method tidak dikenal: $method")
+            else -> throw RpcException(-32601, "method tidak dikenal: $method")
         }
+    }
+
+    /**
+     * Negosiasi versi protokol: versi klien yang didukung dibalas
+     * persis; di luar itu dibalas versi didukung terdekat (klien lebih
+     * baru -> terbaru yang didukung, klien lebih lama -> terlama,
+     * di antaranya -> yang terdekat di bawahnya). Perbandingan string
+     * tanggal ISO aman secara leksikografis.
+     */
+    private fun negotiateProtocolVersion(clientVersion: String): String {
+        if (clientVersion in SUPPORTED_PROTOCOL_VERSIONS) return clientVersion
+        if (clientVersion.isEmpty()) return SUPPORTED_PROTOCOL_VERSIONS.last()
+        val lower = SUPPORTED_PROTOCOL_VERSIONS.filter { it < clientVersion }
+        return if (lower.isEmpty()) SUPPORTED_PROTOCOL_VERSIONS.first() else lower.last()
     }
 
     private fun healthPayload(): JSONObject {
@@ -365,20 +502,30 @@ class McpHttpServer(
         sendBytes(socket, status, "application/json", payload.toString().toByteArray(Charsets.UTF_8))
     }
 
-    private fun sendBytes(socket: Socket, status: Int, contentType: String, data: ByteArray) {
+    private fun sendBytes(
+        socket: Socket,
+        status: Int,
+        contentType: String,
+        data: ByteArray,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ) {
         val reason = when (status) {
             200 -> "OK"
             202 -> "Accepted"
             400 -> "Bad Request"
             401 -> "Unauthorized"
             404 -> "Not Found"
+            405 -> "Method Not Allowed"
             else -> "OK"
         }
-        val head = "HTTP/1.1 $status $reason\r\n" +
-            "Content-Type: $contentType\r\n" +
-            "Content-Length: ${data.size}\r\n" +
-            "Connection: close\r\n" +
-            "\r\n"
+        val head = StringBuilder()
+            .append("HTTP/1.1 $status $reason\r\n")
+            .append("Content-Type: $contentType\r\n")
+            .append("Content-Length: ${data.size}\r\n")
+        for ((key, value) in extraHeaders) {
+            head.append("$key: $value\r\n")
+        }
+        head.append("Connection: close\r\n\r\n")
         val out = socket.getOutputStream()
         out.write(head.toByteArray(Charsets.ISO_8859_1))
         out.write(data)
@@ -386,7 +533,9 @@ class McpHttpServer(
     }
 
     companion object {
-        private const val PROTOCOL_VERSION = "2025-03-26"
+        /** Versi protokol MCP yang didukung, urut lama ke baru. */
+        private val SUPPORTED_PROTOCOL_VERSIONS =
+            listOf("2025-03-26", "2025-06-18", "2025-11-25")
     }
 }
 
