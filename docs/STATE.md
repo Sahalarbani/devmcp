@@ -2,6 +2,33 @@
 
 ## Status
 
+- v0.5.0 (vc16): kompatibilitas MCP resmi (keputusan user
+  2026-12-13) supaya klien MCP standar lain (Claude Code, agent CLI
+  lain) bisa nyambung langsung lewat tunnel. Audit: protokol lama
+  ternyata sudah subset MCP 2025-03-26 (JSON-RPC 2.0,
+  initialize/ping/tools/list/tools/call, Bearer, content+isError;
+  klien agen devbox-mcp.py pun sudah berbentuk klien MCP standar),
+  jadi perubahan hanya melengkapi spec di McpHttpServer, jalur lama
+  tidak berubah perilaku. Streamable HTTP stateless: negosiasi
+  protocolVersion (didukung 2025-03-26, 2025-06-18, 2025-11-25;
+  versi klien yang didukung dibalas persis, di luar itu versi
+  didukung terdekat), capabilities tools listChanged false,
+  serverInfo + instructions, notifications/* -> 202 tanpa body,
+  GET/DELETE /mcp -> 405 Allow: POST (tanpa SSE/sesi), batch
+  JSON-RPC diterima (spec 2025-03-26), kode error benar (parse
+  -32700 HTTP 400, invalid request -32600, method tidak dikenal
+  -32601, params/tool tidak dikenal -32602, internal -32603),
+  error tool tetap isError, hasil tools/call tambah
+  structuredContent (objek sama dengan content[0].text JSON),
+  resources/list + resources/templates/list + prompts/list
+  membalas daftar kosong, header MCP-Protocol-Version dicek
+  longgar (versi asing tetap dilayani). Auth sama Bearer token MCP;
+  gerbang read-only/toggle berlaku sama (Tools.call yang sama);
+  health tidak berubah. Contoh konfigurasi klien siap salin di
+  docs/MCP-CLIENT.md (Claude Code .mcp.json + generik + curl,
+  placeholder token). Belum terbukti di HP: handshake MCP standar
+  dari klien agen/Claude Code + klien lama tetap jalan sesudah
+  update.
 - v0.4.1 (vc15): paket sisa roadmap. Tool baru `device` (total 34
   tool): torch {on} lewat CameraManager.setTorchMode (izin CAMERA
   diberi ke diri sendiri via root pm grant bila belum ada; state

@@ -527,7 +527,7 @@ class McpHttpServer(
         }
         head.append("Connection: close\r\n\r\n")
         val out = socket.getOutputStream()
-        out.write(head.toByteArray(Charsets.ISO_8859_1))
+        out.write(head.toString().toByteArray(Charsets.ISO_8859_1))
         out.write(data)
         out.flush()
     }
