@@ -98,6 +98,7 @@ import com.arbdevai.devmcp.core.CommandHistoryEntry
 import com.arbdevai.devmcp.core.CommandResult
 import com.arbdevai.devmcp.core.LogClassifier
 import com.arbdevai.devmcp.core.LogKind
+import com.arbdevai.devmcp.core.OverlayStore
 import com.arbdevai.devmcp.core.ServerState
 import com.arbdevai.devmcp.core.Settings
 import com.arbdevai.devmcp.core.SettingsBackup
@@ -231,12 +232,16 @@ private fun DevMcpScreen() {
     // Izin install aplikasi untuk in-app update; sama, dibaca ulang
     // tiap resume sesudah user balik dari pengaturan sistem.
     var installGranted by remember { mutableStateOf(UpdateManager.canInstall(context)) }
+    // Izin panel arahan melayang (v0.6.0); dibaca ulang tiap resume
+    // sesudah user balik dari pengaturan sistem.
+    var overlayGranted by remember { mutableStateOf(OverlayService.canDraw(context)) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 storageGranted = isStorageGranted()
                 installGranted = UpdateManager.canInstall(context)
+                overlayGranted = OverlayService.canDraw(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -320,6 +325,7 @@ private fun DevMcpScreen() {
                     )
                     Tab.LOG -> LogTab(logLines, status.workDirPath)
                     Tab.SETTINGS -> SettingsTab(
+                        overlayGranted = overlayGranted,
                         storageGranted = storageGranted,
                         installGranted = installGranted,
                         autoCheckUpdate = autoCheckUpdate,
@@ -968,6 +974,7 @@ private fun coloredLogLine(line: String): AnnotatedString {
 /** Tab Pengaturan: pembaruan aplikasi + token + perilaku (mockup). */
 @Composable
 private fun SettingsTab(
+    overlayGranted: Boolean,
     storageGranted: Boolean,
     installGranted: Boolean,
     autoCheckUpdate: Boolean,
@@ -1212,6 +1219,9 @@ private fun SettingsTab(
             )
         }
 
+        SectionLabel("Panel arahan")
+        OverlayCard(overlayGranted = overlayGranted)
+
         SectionLabel("ADB wireless")
         AdbWirelessCard()
 
@@ -1408,7 +1418,7 @@ private fun SettingsBackupCard(onSettingsImported: () -> Unit) {
                             "sekarang; tidak ada yang berubah."
                     } else {
                         "Perubahan yang akan diterapkan:\n" +
-                            pendingChanges.joinToString("\n") { "- $it" } +
+                            pendingChanges.joinToString("\n") { change -> "- $change" } +
                             "\n\nPort berlaku saat Start berikutnya; " +
                             "toggle keamanan dan wake lock berlaku " +
                             "langsung. Token tidak berubah."
@@ -1991,6 +2001,125 @@ private fun tokenFieldColors() = OutlinedTextFieldDefaults.colors(
     disabledBorderColor = Border,
     disabledTextColor = TextMuted,
 )
+
+
+/**
+ * Kartu panel arahan melayang (v0.6.0): status izin tampil di atas
+ * aplikasi lain, tombol meminta izin ke pengaturan sistem, dan
+ * tombol tampil/sembunyi panel. Asisten mengirim arahan + code ke
+ * panel lewat tool MCP overlay; balasan user (Udah/Bingung/Error
+ * atau teks bebas) masuk antrean yang dibaca asisten.
+ */
+@Composable
+private fun OverlayCard(overlayGranted: Boolean) {
+    val context = LocalContext.current
+    val panelVisible by OverlayStore.visible.collectAsStateWithLifecycle()
+    val panelMinimized by OverlayStore.minimized.collectAsStateWithLifecycle()
+    CardBox {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Panel di atas aplikasi lain",
+                    color = TextMain,
+                    fontSize = 14.sp,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    when {
+                        !overlayGranted -> "IZIN BELUM AKTIF"
+                        panelVisible && panelMinimized -> "GELEMBUNG"
+                        panelVisible -> "TAMPIL"
+                        else -> "IZIN AKTIF"
+                    },
+                    color = if (overlayGranted) Lime else WarningYellow,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Text(
+                "Panel melayang berisi arahan asisten yang bisa " +
+                    "digeser, diubah ukurannya dari pojok kanan bawah, " +
+                    "diatur transparansinya, dan diminimize jadi " +
+                    "gelembung. Ada tombol Salin code dan balasan " +
+                    "cepat Udah/Bingung/Error. Posisi, ukuran, dan " +
+                    "transparansi diingat terpisah untuk portrait " +
+                    "dan landscape.",
+                color = TextMuted,
+                fontSize = 12.sp,
+            )
+            if (!overlayGranted) {
+                Text(
+                    "Aktifkan izinnya: ketuk tombol di bawah, pilih " +
+                        "DevMCP di daftar, lalu nyalakan " +
+                        "\"Tampilkan di atas aplikasi lain\". " +
+                        "Sesudah itu kembali ke sini.",
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                )
+                Button(
+                    onClick = { openOverlaySettings(context) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Lime,
+                        contentColor = Color.Black,
+                    ),
+                ) {
+                    Text("Beri izin tampil di atas aplikasi lain", fontSize = 13.sp)
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { OverlayService.show(context, expand = true) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Lime,
+                            contentColor = Color.Black,
+                        ),
+                    ) {
+                        Text(
+                            if (panelVisible) "Buka panel" else "Tampilkan panel",
+                            fontSize = 13.sp,
+                        )
+                    }
+                    if (panelVisible) {
+                        OutlinedButton(onClick = { OverlayService.hide() }) {
+                            Text("Sembunyikan", color = TextMain, fontSize = 13.sp)
+                        }
+                    }
+                }
+                TextButton(onClick = { openOverlaySettings(context) }) {
+                    Text("Atur izin di pengaturan sistem", color = Lime, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+/** Buka pengaturan sistem izin tampil di atas aplikasi lain. */
+private fun openOverlaySettings(context: Context) {
+    try {
+        context.startActivity(
+            Intent(
+                AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            )
+        )
+    } catch (e: Exception) {
+        try {
+            context.startActivity(
+                Intent(AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION)
+            )
+        } catch (e2: Exception) {
+            ServerState.log("gagal membuka setting izin panel: ${e2.message}")
+            Toast.makeText(
+                context,
+                "Buka Pengaturan > Aplikasi > DevMCP > Tampilkan di atas aplikasi lain",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+}
 
 @Composable
 private fun StoragePermissionCard(onGrantClick: () -> Unit) {

@@ -26,6 +26,10 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- device brightness: tulis Settings.System (appop diberi via root). -->
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <!-- Panel arahan melayang di atas aplikasi lain (v0.6.0).
+         Izin khusus: user mengaktifkan manual di pengaturan sistem
+         lewat tombol di tab Pengaturan > Panel arahan. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <application
         android:allowBackup="false"
@@ -54,6 +58,18 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Server MCP lokal untuk kontrol perangkat oleh asisten AI lewat Cloudflare Tunnel" />
+        </service>
+
+        <!-- Panel arahan overlay (v0.6.0): foreground service
+             terpisah supaya panel tetap hidup walau server MCP
+             di-Stop. -->
+        <service
+            android:name=".OverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Panel arahan asisten melayang di atas aplikasi lain" />
         </service>
 
         <!-- FileProvider untuk install APK hasil in-app update. -->
