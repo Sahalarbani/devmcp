@@ -167,12 +167,12 @@ class Tools(
         ),
         ToolDef(
             name = "read_file_chunk",
-            description = "Read a file (binary-safe) as base64, in chunks of up to 32 KB. Loop with increasing offset until eof is true.",
+            description = "Read a file (binary-safe) as base64, in chunks of up to 1 MB. Loop with increasing offset until eof is true.",
             inputSchema = schema(
                 properties = mapOf(
                     "path" to prop("string", null),
                     "offset" to prop("integer", "Byte offset, default 0"),
-                    "length" to prop("integer", "Bytes to read, default 32768, max 32768"),
+                    "length" to prop("integer", "Bytes to read, default 32768, max 1048576"),
                 ),
                 required = listOf("path"),
             ),
@@ -180,12 +180,12 @@ class Tools(
         ),
         ToolDef(
             name = "write_file_chunk",
-            description = "Write base64 data to a file (binary-safe). mode overwrite truncates then writes at offset 0; mode append writes at the given offset, or at end of file if offset is omitted.",
+            description = "Write base64 data to a file (binary-safe), up to 1 MB per call. mode overwrite truncates then writes at offset 0; mode append writes at the given offset, or at end of file if offset is omitted.",
             inputSchema = schema(
                 properties = mapOf(
                     "path" to prop("string", null),
                     "offset" to prop("integer", "Byte offset; ignored for overwrite, optional for append"),
-                    "data" to prop("string", "Base64-encoded bytes"),
+                    "data" to prop("string", "Base64-encoded bytes, max 1048576 bytes decoded"),
                     "mode" to prop("string", "\"overwrite\" or \"append\", default \"append\""),
                 ),
                 required = listOf("path", "data"),
@@ -194,13 +194,14 @@ class Tools(
         ),
         ToolDef(
             name = "screencap",
-            description = "Capture the phone screen to a file. Default PNG seperti semula; format jpeg dan/atau max_width untuk versi kompres yang jauh lebih kecil. Returns path, size, format, width, height; download it with read_file_chunk.",
+            description = "Capture the phone screen to a file. Default PNG seperti semula; format jpeg dan/atau max_width untuk versi kompres yang jauh lebih kecil. Returns path, size, format, width, height; inline=true menyertakan base64 gambar (tidak perlu unduh terpisah), selain itu download it with read_file_chunk.",
             inputSchema = schema(
                 properties = mapOf(
                     "path" to prop("string", "Destination path; default screencaps/screencap-<timestamp>-<rand>.<ext>"),
                     "format" to prop("string", "\"png\" (default) atau \"jpeg\""),
                     "max_width" to prop("integer", "Lebar maksimum px, resize proporsional bila layar lebih lebar"),
                     "quality" to prop("integer", "Kualitas JPEG 1..100, default 70"),
+                    "inline" to prop("boolean", "true = hasil menyertakan base64 gambar"),
                 ),
                 required = emptyList(),
             ),
@@ -780,7 +781,7 @@ class Tools(
         val file = resolve(args.optString("path", ""))
         val offset = args.optLong("offset", 0L)
         var length = args.optInt("length", 0)
-        if (length == 0) length = CHUNK_MAX
+        if (length == 0) length = CHUNK_DEFAULT
         if (length < 1 || length > CHUNK_MAX) {
             throw ToolException("length harus 1..$CHUNK_MAX")
         }
@@ -819,6 +820,11 @@ class Tools(
             Base64.decode(args.optString("data", ""), Base64.DEFAULT)
         } catch (e: IllegalArgumentException) {
             throw ToolException("data bukan base64 valid: ${e.message}")
+        }
+        if (data.size > CHUNK_MAX) {
+            throw ToolException(
+                "data ${data.size} byte melebihi batas $CHUNK_MAX byte per panggilan"
+            )
         }
         file.parentFile?.mkdirs()
         if (mode == "overwrite") {
@@ -941,12 +947,19 @@ class Tools(
         commandLog.logNote(
             "screencap -> ${dest.absolutePath} ($size byte, $format ${width}x$height)"
         )
-        return JSONObject()
+        val response = JSONObject()
             .put("path", dest.absolutePath)
             .put("size", size)
             .put("format", format)
             .put("width", width)
             .put("height", height)
+        if (args.optBoolean("inline", false)) {
+            response.put(
+                "base64",
+                Base64.encodeToString(dest.readBytes(), Base64.NO_WRAP),
+            )
+        }
+        return response
     }
 
     private fun toolInput(args: JSONObject): JSONObject {
@@ -2978,7 +2991,8 @@ class Tools(
         @Volatile
         private var torchCallbackRegistered = false
         private const val MAX_FILE = 50000
-        private const val CHUNK_MAX = 32768
+        private const val CHUNK_DEFAULT = 32768
+        private const val CHUNK_MAX = 1048576
         private const val ARCHIVE_MAX_ENTRIES = 20000
         private const val ARCHIVE_MAX_BYTES = 2_000_000_000L
         private val PNG_MAGIC = byteArrayOf(

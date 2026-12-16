@@ -2,6 +2,34 @@
 
 ## Status
 
+- v0.5.1 (vc17): paket "agent nggak trial-error lagi" (user
+  menyetujui semua daftar upgrade 2026-12-16; ini paket pertama
+  dari tiga, berikutnya kestabilan tunnel lalu log+health).
+  Bukti kebutuhan dari log HP 2026-12-16: agent membongkar APK
+  manual pakai unzip (zip 46 MB) hanya untuk ikon aplikasi, dan
+  memecah zip jadi part 1 MB karena chunk mentok 32 KB.
+  `app` action baru `icon` {package, size? default 192 maks 512,
+  inline?}: ikon dirender persis seperti launcher lewat
+  PackageManager.getApplicationIcon — AdaptiveIconDrawable
+  dikomposisi background+foreground full-bleed (sebelum mask
+  launcher), ikon legacy dimuat dalam persegi menjaga rasio di
+  tengah; PNG disimpan icons/<package>.png di folder kerja,
+  balas {package, path, width, height, bytes, adaptive},
+  inline=true menambah base64; package tidak terpasang = error
+  jelas; read-only boleh (gerbang app hanya menolak launch).
+  `app list`: tiap entri tambah launcher_activity (komponen
+  MAIN/LAUNCHER "pkg/activity", null bila tidak ada, dari satu
+  queryIntentActivities bukan resolve per app) + parameter
+  launcher_only menyaring hanya app ber-launcher. `app info`:
+  tambah launcher_activity + apk_paths (base + semua split,
+  seperti pm path). Chunk naik: read_file_chunk dan
+  write_file_chunk menerima sampai 1 MB (1048576) per panggilan
+  dari 32 KB; default baca tetap 32768 supaya klien lama tidak
+  berubah perilaku, tulis melebihi batas = error jelas.
+  `screencap` parameter inline: hasil menyertakan base64 gambar,
+  file tetap disimpan seperti sekarang. Jumlah tool tetap 34.
+  Belum terbukti di HP: app icon adaptive + legacy, app list
+  launcher_only, chunk 512 KB bolak-balik, screencap inline.
 - v0.5.0 (vc16): kompatibilitas MCP resmi (keputusan user
   2026-12-13) supaya klien MCP standar lain (Claude Code, agent CLI
   lain) bisa nyambung langsung lewat tunnel. Audit: protokol lama
