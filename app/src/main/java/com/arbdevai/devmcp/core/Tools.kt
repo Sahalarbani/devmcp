@@ -2,10 +2,14 @@ package com.arbdevai.devmcp.core
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.drawable.AdaptiveIconDrawable
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
@@ -262,13 +266,16 @@ class Tools(
         ),
         ToolDef(
             name = "app",
-            description = "App Android. action 'current' (read-only): app/package + activity yang sedang tampil. action 'list': daftar app terpasang (package, label, versionName, ukuran APK), opsional filter + limit. action 'info': detail satu package (versi, ukuran, install/update, target/min SDK). action 'launch': buka app by package. Launch HANYA dengan izin eksplisit user; jangan launch diam-diam saat user sedang memakai HP.",
+            description = "App Android. action 'current' (read-only): app/package + activity yang sedang tampil. action 'list': daftar app terpasang (package, label, versionName, ukuran APK, launcher_activity), opsional filter + limit + launcher_only. action 'info': detail satu package (versi, ukuran, apk_paths base+split, launcher_activity, install/update, target/min SDK). action 'icon': render ikon aplikasi persis seperti launcher (adaptive dikomposisi background+foreground) ke PNG di icons/<package>.png; size default 192 maks 512, inline=true menyertakan base64. action 'launch': buka app by package. Launch HANYA dengan izin eksplisit user; jangan launch diam-diam saat user sedang memakai HP.",
             inputSchema = schema(
                 properties = mapOf(
-                    "action" to prop("string", "\"current\", \"list\", \"info\" atau \"launch\""),
-                    "package" to prop("string", "launch/info: nama package Android, mis. com.whatsapp"),
+                    "action" to prop("string", "\"current\", \"list\", \"info\", \"icon\" atau \"launch\""),
+                    "package" to prop("string", "launch/info/icon: nama package Android, mis. com.whatsapp"),
                     "filter" to prop("string", "list: saring package/label yang mengandung teks ini (case-insensitive)"),
                     "limit" to prop("integer", "list: maks hasil, default 100, maks 500"),
+                    "launcher_only" to prop("boolean", "list: true = hanya app yang punya launcher activity"),
+                    "size" to prop("integer", "icon: ukuran PNG persegi px, default 192, 16..512"),
+                    "inline" to prop("boolean", "icon: true = hasil menyertakan base64 PNG"),
                 ),
                 required = listOf("action"),
             ),
@@ -1351,7 +1358,9 @@ class Tools(
             if (limit < 1 || limit > 500) {
                 throw ToolException("limit harus 1..500")
             }
+            val launcherOnly = args.optBoolean("launcher_only", false)
             val pm = context.packageManager
+            val launchers = launcherActivities(pm)
             val all = pm.getInstalledPackages(0)
             val rows = all.map { info ->
                 val label = info.applicationInfo?.let {
@@ -1359,9 +1368,10 @@ class Tools(
                 } ?: info.packageName
                 Triple(info, label, apkSize(info))
             }.filter { (info, label, _) ->
-                filter.isEmpty() ||
+                (filter.isEmpty() ||
                     info.packageName.contains(filter, ignoreCase = true) ||
-                    label.contains(filter, ignoreCase = true)
+                    label.contains(filter, ignoreCase = true)) &&
+                    (!launcherOnly || launchers.containsKey(info.packageName))
             }.sortedBy { it.second.lowercase() }
             val apps = JSONArray()
             for ((info, label, size) in rows.take(limit)) {
@@ -1371,6 +1381,10 @@ class Tools(
                         .put("label", label)
                         .put("version_name", info.versionName ?: JSONObject.NULL)
                         .put("apk_size", size)
+                        .put(
+                            "launcher_activity",
+                            launchers[info.packageName] ?: JSONObject.NULL,
+                        )
                 )
             }
             val filterNote = if (filter.isEmpty()) "" else " filter=$filter"
@@ -1403,6 +1417,11 @@ class Tools(
                 .put("version_name", info.versionName ?: JSONObject.NULL)
                 .put("version_code", info.longVersionCode)
                 .put("apk_size", apkSize(info))
+                .put("apk_paths", JSONArray(apkPaths(info)))
+                .put(
+                    "launcher_activity",
+                    launcherActivities(pm)[info.packageName] ?: JSONObject.NULL,
+                )
                 .put("first_install_time", info.firstInstallTime)
                 .put(
                     "first_install_iso",
@@ -1417,6 +1436,78 @@ class Tools(
                 .put("min_sdk", appInfo?.minSdkVersion ?: JSONObject.NULL)
                 .put("system_app", ((appInfo?.flags ?: 0) and
                     android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0)
+        }
+        if (action == "icon") {
+            val pkg = validatePackage(args.opt("package"))
+            val size = if (args.has("size") && !args.isNull("size")) {
+                intArgStrict(args, "size")
+            } else {
+                192
+            }
+            if (size < 16 || size > 512) {
+                throw ToolException("size harus 16..512")
+            }
+            val inline = args.optBoolean("inline", false)
+            val pm = context.packageManager
+            val appInfo = try {
+                pm.getApplicationInfo(pkg, 0)
+            } catch (e: PackageManager.NameNotFoundException) {
+                throw ToolException("package $pkg tidak terpasang")
+            }
+            val drawable = pm.getApplicationIcon(appInfo)
+            val adaptive = drawable is AdaptiveIconDrawable
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            if (drawable is AdaptiveIconDrawable) {
+                // Komposisi persis lapisan adaptive icon: background lalu
+                // foreground, full-bleed seperti sebelum mask launcher.
+                drawable.background?.let {
+                    it.setBounds(0, 0, size, size)
+                    it.draw(canvas)
+                }
+                drawable.foreground?.let {
+                    it.setBounds(0, 0, size, size)
+                    it.draw(canvas)
+                }
+            } else {
+                // Ikon legacy: muat di dalam persegi, jaga rasio, di tengah.
+                val iw = drawable.intrinsicWidth.takeIf { it > 0 } ?: size
+                val ih = drawable.intrinsicHeight.takeIf { it > 0 } ?: size
+                val scale = minOf(size.toFloat() / iw, size.toFloat() / ih)
+                val w = (iw * scale).toInt().coerceAtLeast(1)
+                val h = (ih * scale).toInt().coerceAtLeast(1)
+                val left = (size - w) / 2
+                val top = (size - h) / 2
+                drawable.setBounds(left, top, left + w, top + h)
+                drawable.draw(canvas)
+            }
+            val dest = File(baseDir, "icons/$pkg.png")
+            dest.parentFile?.mkdirs()
+            FileOutputStream(dest).use { out ->
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                    throw ToolException("menulis PNG ikon $pkg gagal")
+                }
+            }
+            bitmap.recycle()
+            val bytes = dest.length()
+            commandLog.logNote(
+                "app icon $pkg -> ${dest.absolutePath} ($bytes byte, " +
+                    "${size}x$size, adaptive=$adaptive)"
+            )
+            val result = JSONObject()
+                .put("package", pkg)
+                .put("path", dest.absolutePath)
+                .put("width", size)
+                .put("height", size)
+                .put("bytes", bytes)
+                .put("adaptive", adaptive)
+            if (inline) {
+                result.put(
+                    "base64",
+                    Base64.encodeToString(dest.readBytes(), Base64.NO_WRAP),
+                )
+            }
+            return result
         }
         if (action == "launch") {
             val pkg = validatePackage(args.opt("package"))
@@ -1451,7 +1542,7 @@ class Tools(
                 .put("exit_code", startResult.exitCode)
                 .put("output", truncate(out2))
         }
-        throw ToolException("action harus 'current', 'list', 'info', atau 'launch'")
+        throw ToolException("action harus 'current', 'list', 'info', 'icon', atau 'launch'")
     }
 
     /** Ukuran APK base + split, byte. */
@@ -1460,6 +1551,30 @@ class Tools(
         var total = File(appInfo.sourceDir).length()
         appInfo.splitSourceDirs?.forEach { total += File(it).length() }
         return total
+    }
+
+    /** Path APK base + semua split, seperti `pm path`. */
+    private fun apkPaths(info: android.content.pm.PackageInfo): List<String> {
+        val appInfo = info.applicationInfo ?: return emptyList()
+        val paths = mutableListOf(appInfo.sourceDir)
+        appInfo.splitSourceDirs?.let { paths.addAll(it) }
+        return paths
+    }
+
+    /**
+     * Peta package -> komponen launcher activity ("pkg/activity")
+     * dari satu query MAIN/LAUNCHER, bukan resolve per aplikasi.
+     */
+    private fun launcherActivities(pm: PackageManager): Map<String, String> {
+        val intent = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+        val result = mutableMapOf<String, String>()
+        for (resolve in pm.queryIntentActivities(intent, 0)) {
+            val activity = resolve.activityInfo ?: continue
+            val component = ComponentName(activity.packageName, activity.name)
+            result.putIfAbsent(activity.packageName, component.flattenToString())
+        }
+        return result
     }
 
     private fun toolScreenrecord(args: JSONObject): JSONObject {
