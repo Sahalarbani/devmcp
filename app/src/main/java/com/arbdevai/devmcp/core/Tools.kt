@@ -48,6 +48,8 @@ import org.xmlpull.v1.XmlPullParser
  * v0.4.0: ADB wireless ke HP lain (adb_pair/connect/disconnect/
  * devices/shell + push/pull/install/screencap, total 33 tool).
  * v0.4.1: device (torch/volume/brightness/lock, total 34 tool).
+ * v0.6.0: overlay (panel arahan melayang + antrean balasan user,
+ * total 35 tool).
  */
 class Tools(
     private val context: Context,
@@ -504,6 +506,20 @@ class Tools(
             ),
             handler = ::toolAdbScreencap,
         ),
+        ToolDef(
+            name = "overlay",
+            description = "Panel arahan melayang di atas aplikasi lain (mis. saat user di Roblox Studio Lite). action 'show' {message?, code?}: tampilkan panel (membuka dari gelembung) dan opsional sekalian set arahan/code. action 'set_message' {message, code?}: kirim arahan baru; panel ditampilkan bila belum tampil, bila sedang minimized tetap jadi gelembung dengan badge arahan baru. code kosong (\"\") membersihkan code, code tidak diisi = code lama dipertahankan; tombol Salin code di panel menyalin code saat user mengetuknya. action 'hide': sembunyikan panel + gelembung (arahan/code tetap tersimpan). action 'replies' {drain? default true}: baca antrean balasan user dari panel (tombol cepat Udah/Bingung/Error dan teks bebas); drain=true mengosongkan antrean sesudah dibaca. action 'clear_replies': kosongkan antrean tanpa membaca. action 'status': izin overlay, panel tampil/minimized, ada arahan/code, badge unread, jumlah balasan menunggu. Izin tampil di atas aplikasi lain harus diaktifkan user dulu di DevMCP tab Pengaturan > Panel arahan; show tanpa izin = error jelas. Isi arahan/code/balasan tidak masuk log, hanya panjangnya.",
+            inputSchema = schema(
+                properties = mapOf(
+                    "action" to prop("string", "\"show\", \"hide\", \"set_message\", \"replies\", \"clear_replies\" atau \"status\""),
+                    "message" to prop("string", "show/set_message: teks arahan untuk user, maks 20000 karakter"),
+                    "code" to prop("string", "show/set_message: code yang bisa disalin user lewat tombol Salin code, maks 100000 karakter; string kosong membersihkan code"),
+                    "drain" to prop("boolean", "replies: true (default) = antrean dikosongkan sesudah dibaca; false = hanya mengintip"),
+                ),
+                required = listOf("action"),
+            ),
+            handler = ::toolOverlay,
+        ),
     )
 
     private val byName: Map<String, ToolDef> = registry.associateBy { it.name }
@@ -512,6 +528,7 @@ class Tools(
         // Manager ADB proses-wide: daftar perangkat dikenal dimuat
         // sekali, koneksi yang sudah dibuka UI tetap bisa dipakai tool.
         AdbWirelessManager.init(context)
+        OverlayStore.init(context)
     }
 
     fun listJson(): JSONArray {
@@ -615,6 +632,15 @@ class Tools(
         // adb_devices + adb_screencap = baca.
         "adb_pair", "adb_connect", "adb_disconnect", "adb_shell",
         "adb_push", "adb_pull", "adb_install" -> true
+        // v0.6.0: overlay show/hide/set_message/clear_replies
+        // mengubah keadaan; status dan replies tanpa drain = baca.
+        // replies drain=true mengosongkan antrean = pengubah.
+        "overlay" -> when (args.optString("action", "")) {
+            "status" -> false
+            "replies" -> !(args.has("drain") && !args.isNull("drain") &&
+                !args.optBoolean("drain", true))
+            else -> true
+        }
         else -> false
     }
 
@@ -2981,6 +3007,173 @@ class Tools(
     }
 
     private fun countLines(text: String): Int = splitLines(text).size
+
+
+    // ------------------------------------------------------------------
+    // Tool v0.6.0: overlay (panel arahan melayang)
+    // ------------------------------------------------------------------
+
+    private fun toolOverlay(args: JSONObject): JSONObject {
+        val action = args.optString("action", "")
+        return when (action) {
+            "status" -> overlayStatusJson()
+            "show" -> overlayShow(args)
+            "hide" -> {
+                com.arbdevai.devmcp.OverlayService.hide()
+                commandLog.logNote("overlay hide")
+                overlayStatusJson().put("action", "hide")
+            }
+            "set_message" -> overlaySetMessage(args)
+            "replies" -> {
+                val drain = if (args.has("drain") && !args.isNull("drain")) {
+                    args.optBoolean("drain", true)
+                } else {
+                    true
+                }
+                val replies = OverlayStore.readReplies(drain)
+                val arr = JSONArray()
+                for (reply in replies) {
+                    arr.put(
+                        JSONObject()
+                            .put("id", reply.id)
+                            .put("ts_ms", reply.tsMs)
+                            .put("kind", reply.kind)
+                            .put("text", reply.text)
+                    )
+                }
+                commandLog.logNote(
+                    "overlay replies dibaca: ${replies.size} balasan" +
+                        if (drain) " (antrean dikosongkan)" else " (intip)"
+                )
+                JSONObject()
+                    .put("action", "replies")
+                    .put("count", replies.size)
+                    .put("drained", drain)
+                    .put("replies", arr)
+                    .put("pending", OverlayStore.pendingReplyCount())
+            }
+            "clear_replies" -> {
+                val cleared = OverlayStore.clearReplies()
+                commandLog.logNote("overlay antrean balasan dikosongkan: $cleared")
+                JSONObject()
+                    .put("action", "clear_replies")
+                    .put("cleared", cleared)
+                    .put("pending", 0)
+            }
+            else -> throw ToolException(
+                "action overlay tidak dikenal: '$action'. Pakai " +
+                    "show, hide, set_message, replies, clear_replies, " +
+                    "atau status."
+            )
+        }
+    }
+
+    private fun overlayStatusJson(): JSONObject {
+        val granted = com.arbdevai.devmcp.OverlayService.canDraw(context)
+        return JSONObject()
+            .put("action", "status")
+            .put("permission_granted", granted)
+            .put("visible", OverlayStore.visible.value)
+            .put("minimized", OverlayStore.isMinimized())
+            .put("has_message", OverlayStore.message.isNotEmpty())
+            .put("has_code", OverlayStore.code.isNotEmpty())
+            .put("unread", OverlayStore.unread)
+            .put("replies_pending", OverlayStore.pendingReplyCount())
+    }
+
+    private fun overlayMessageArg(args: JSONObject, required: Boolean): String? {
+        if (!args.has("message") || args.isNull("message")) {
+            if (required) {
+                throw ToolException("argumen message wajib diisi untuk set_message")
+            }
+            return null
+        }
+        val message = args.optString("message", "")
+        if (message.length > 20000) {
+            throw ToolException(
+                "message terlalu panjang: ${message.length} karakter, maks 20000"
+            )
+        }
+        return message
+    }
+
+    private fun overlayCodeArg(args: JSONObject): String? {
+        if (!args.has("code") || args.isNull("code")) return null
+        val code = args.optString("code", "")
+        if (code.length > 100000) {
+            throw ToolException(
+                "code terlalu panjang: ${code.length} karakter, maks 100000"
+            )
+        }
+        return code
+    }
+
+    private fun overlayShow(args: JSONObject): JSONObject {
+        val message = overlayMessageArg(args, required = false)
+        val code = overlayCodeArg(args)
+        if (!com.arbdevai.devmcp.OverlayService.canDraw(context)) {
+            throw ToolException(
+                "panel arahan tidak bisa ditampilkan: izin tampil " +
+                    "di atas aplikasi lain belum aktif. Minta user " +
+                    "mengaktifkannya di DevMCP tab Pengaturan > " +
+                    "Panel arahan > Beri izin tampil di atas " +
+                    "aplikasi lain, lalu nyalakan untuk DevMCP."
+            )
+        }
+        if (message != null || code != null) {
+            OverlayStore.setMessage(message ?: OverlayStore.message, code)
+        }
+        if (!com.arbdevai.devmcp.OverlayService.show(context, expand = true)) {
+            throw ToolException(
+                "panel arahan gagal ditampilkan: Android menolak " +
+                    "memulai layanan panel dari background. Minta " +
+                    "user membuka DevMCP lalu ketuk Tampilkan panel " +
+                    "di Pengaturan > Panel arahan sekali."
+            )
+        }
+        commandLog.logNote(
+            "overlay show" +
+                (if (message != null) ", arahan ${message.length} karakter" else "") +
+                (if (code != null) ", code ${code.length} karakter" else "")
+        )
+        return overlayStatusJson()
+            .put("action", "show")
+            .put("visible", true)
+            .put("minimized", false)
+    }
+
+    private fun overlaySetMessage(args: JSONObject): JSONObject {
+        val message = overlayMessageArg(args, required = true) ?: ""
+        val code = overlayCodeArg(args)
+        OverlayStore.setMessage(message, code)
+        val granted = com.arbdevai.devmcp.OverlayService.canDraw(context)
+        // Panel belum tampil: tampilkan (tetap gelembung + badge
+        // bila user sedang meminimize). Izin belum ada: arahan
+        // tetap tersimpan dan muncul saat user mengaktifkan izin
+        // lalu menampilkan panel.
+        var startedNow = false
+        if (granted && !OverlayStore.visible.value) {
+            startedNow =
+                com.arbdevai.devmcp.OverlayService.show(context, expand = false)
+        }
+        commandLog.logNote(
+            "overlay arahan baru ${message.length} karakter" +
+                (if (code != null) ", code ${code.length} karakter" else "") +
+                if (granted) "" else " (izin overlay belum aktif, tersimpan)"
+        )
+        val out = overlayStatusJson().put("action", "set_message")
+        if (startedNow) out.put("visible", true)
+        if (!granted) {
+            out.put(
+                "note",
+                "Arahan tersimpan tetapi panel belum bisa tampil: " +
+                    "izin tampil di atas aplikasi lain belum aktif. " +
+                    "Minta user mengaktifkannya di DevMCP tab " +
+                    "Pengaturan > Panel arahan."
+            )
+        }
+        return out
+    }
 
     companion object {
         private const val MAX_OUTPUT = 20000

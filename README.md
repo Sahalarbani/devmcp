@@ -31,12 +31,18 @@ Token hanya disimpan privat di aplikasi dan tidak pernah masuk repo.
 
 ## Tool
 
-Bagian 1: `exec`, `exec_bg`, `job_status`, `job_kill`, `list_dir`,
-`tail_log`, `logcat`.
-
-Bagian 2 (menyusul): `read_file`, `write_file`, `read_file_chunk`,
-`write_file_chunk`, `screencap`, `input`, `ui_dump`, `app`,
-`screenrecord`, `install_apk`, `wake`.
+Total 35 tool (v0.6.0): shell/job (`exec`, `exec_bg`, `job_status`,
+`job_kill`, `logcat`), file (`list_dir`, `tail_log`, `read_file`,
+`write_file`, `read_file_chunk`, `write_file_chunk`, `archive`),
+layar/UI (`screencap`, `screenrecord`, `input`, `ui_dump`,
+`ui_find`, `ui_tap`, `app`, `install_apk`, `wake`), perangkat
+(`device`, `clipboard`, `network`, `process`), ADB wireless ke HP
+lain (9 tool `adb_*`), dan panel arahan melayang (`overlay`:
+show/hide/set_message/replies/clear_replies/status — arahan +
+code dari asisten tampil di atas aplikasi lain, balasan user
+Udah/Bingung/Error/teks bebas masuk antrean untuk asisten).
+Detail argumen ada di deskripsi tool (tools/list) dan
+docs/STATE.md.
 
 Shell PTY interaktif dan sshd dibuang permanen.
 

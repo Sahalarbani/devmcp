@@ -35,6 +35,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import com.arbdevai.devmcp.core.CrashReporter
 import com.arbdevai.devmcp.core.OverlayGeometry
 import com.arbdevai.devmcp.core.OverlayStore
 import com.arbdevai.devmcp.core.ServerState
@@ -93,7 +94,7 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        CrashReporterInstall(this)
+        CrashReporter.install(this)
         OverlayStore.init(this)
         windowManager = getSystemService(WindowManager::class.java)
         orientation = currentOrientation()
@@ -587,6 +588,7 @@ class OverlayService : Service() {
             textSize = 12f
         })
         val slider = SeekBar(this).apply {
+            min = 30
             max = 100
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(
@@ -891,7 +893,7 @@ class OverlayService : Service() {
         val notification: Notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Panel arahan DevMCP aktif")
             .setContentText("Panel melayang di atas aplikasi lain")
-            .setSmallIcon(R.drawable.ic_tab_server)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(openIntent)
             .setOngoing(true)
             .build()
@@ -957,7 +959,3 @@ class OverlayService : Service() {
     }
 }
 
-/** CrashReporter ada di core; alias kecil supaya import tetap ringkas. */
-private fun CrashReporterInstall(context: Context) {
-    com.arbdevai.devmcp.core.CrashReporter.install(context)
-}

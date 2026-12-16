@@ -2,6 +2,47 @@
 
 ## Status
 
+- v0.6.0 (vc19): panel arahan overlay (desain final disetujui user
+  2026-12-16, untuk memandu user di aplikasi lain mis. Roblox
+  Studio Lite). Tool baru `overlay` (total 35 tool): show
+  {message?, code?}, hide, set_message {message, code?}, replies
+  {drain? default true}, clear_replies, status. Panel melayang
+  TYPE_APPLICATION_OVERLAY dari foreground service terpisah
+  OverlayService (specialUse, notifikasi sendiri; tetap hidup
+  walau server MCP di-Stop). Implementasi View klasik +
+  WindowManager, bukan Compose: ComposeView di service butuh
+  LifecycleOwner/SavedStateRegistryOwner buatan dan rawan crash
+  rotasi/keyboard; View klasik native untuk fokus EditText.
+  Drag dari kepala panel, resize tarik pojok kanan bawah (min
+  250x280dp), slider Pekat 30-100% (default 80%, alpha latar
+  panel/gelembung), minimize jadi gelembung 56dp (tap membuka,
+  badge "!" bila arahan baru datang saat minimized), posisi/
+  ukuran/transparansi + posisi gelembung diingat per orientasi
+  (portrait/landscape terpisah, OverlayStore SharedPreferences
+  devmcp_overlay). Isi: teks arahan scroll, pratinjau code
+  monospace + tombol Salin code (sembunyi bila tidak ada code;
+  code:"" membersihkan, code tidak diisi = dipertahankan),
+  tombol cepat Udah/Bingung/Error, kolom balas bebas + Kirim.
+  Balasan masuk antrean persisten (maks 100, kind quick/free)
+  yang dibaca asisten lewat overlay replies (drain mengosongkan).
+  Fokus: panel default FLAG_NOT_FOCUSABLE + NOT_TOUCH_MODAL
+  (sentuhan luar tembus, Back milik aplikasi bawah); sentuh
+  kolom balas mencabut NOT_FOCUSABLE + keyboard muncul; Kirim/
+  minimize/drag/Back memasangnya lagi. Izin
+  SYSTEM_ALERT_WINDOW: seksi Pengaturan > Panel arahan (status
+  izin, tombol ke pengaturan sistem, Tampilkan/Sembunyikan
+  panel, status dibaca ulang tiap resume). show tanpa izin =
+  error Indonesia jelas; set_message tanpa izin tetap menyimpan
+  arahan + note. Gerbang read-only: show/hide/set_message/
+  clear_replies/replies drain=true ditolak; status + replies
+  drain=false boleh. Isi arahan/code/balasan tidak masuk log
+  (hanya panjang/jumlah). Allowlist klien devbox-mcp.py +
+  SKILL.md/CONNECTOR.md repo devmcp-skill diperbarui dalam rilis
+  yang sama (35 tool). Belum terbukti di HP: izin overlay,
+  drag/resize/slider/minimize+badge, salin code dari overlay
+  lalu tempel di aplikasi lain (clipboard background selama ini
+  terkunci), balasan cepat+bebas terbaca asisten, rotasi
+  portrait/landscape mengingat geometri masing-masing.
 - v0.5.2 (vc18): kestabilan tunnel + fix bug respons besar
   (paket kedua dari tiga upgrade yang disetujui user 2026-12-16).
   BUG PRIORITAS dari tes live v0.5.1 (2026-12-16 18:13 WIB):

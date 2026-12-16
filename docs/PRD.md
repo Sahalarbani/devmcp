@@ -56,3 +56,18 @@ Start/Stop, tidak tergantung aplikasi DevBox, lebih ringan.
   aplikasi. Struktur respons sama, nilai identitas mengikuti app baru.
 - Health `tools` menghitung tool yang benar-benar terdaftar
   (Bagian 1 = 7).
+
+## Panel arahan overlay (v0.6.0, disetujui user 2026-12-16)
+
+Panel melayang bebas di atas aplikasi lain (target utama Roblox
+Studio Lite) supaya asisten bisa memandu langkah demi langkah
+tanpa user bolak-balik aplikasi: drag dari kepala panel, resize
+tarik pojok kanan bawah (batas minimum), transparansi via slider
+(default 80% pekat), minimize jadi gelembung kecil (tap membuka,
+badge arahan baru), posisi/ukuran/transparansi diingat per
+orientasi. Isi: teks arahan, tombol Salin code (sembunyi bila
+tidak ada code), tombol cepat Udah/Bingung/Error, kolom balas
+bebas + kirim. Asisten mengirim arahan+code dan membaca antrean
+balasan lewat tool MCP `overlay` (show/hide/set_message/replies/
+clear_replies/status, total 35 tool). Izin SYSTEM_ALERT_WINDOW
+diaktifkan user manual di Pengaturan > Panel arahan.

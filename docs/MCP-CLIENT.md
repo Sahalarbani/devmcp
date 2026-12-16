@@ -80,3 +80,30 @@ curl -s https://devbox.sahalarbani.my.id/mcp \
 Hasil `tools/call` berbentuk standar: `content[0].text` berisi JSON
 hasil tool, plus `structuredContent` objek yang sama, dan
 `isError: true` bila tool gagal/ditolak gerbang keamanan.
+
+## Contoh tool overlay (panel arahan, v0.6.0)
+
+Panel arahan melayang di atas aplikasi lain. Syarat: user
+mengaktifkan izin tampil di atas aplikasi lain di DevMCP tab
+Pengaturan > Panel arahan. Kirim arahan + code, lalu baca balasan
+user (tombol cepat Udah/Bingung/Error atau teks bebas):
+
+```sh
+# kirim arahan + code (tombol Salin code muncul di panel)
+curl -s https://devbox.sahalarbani.my.id/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"overlay","arguments":{"action":"set_message","message":"Buat script baru lalu tempel code ini.","code":"print(\"halo\")"}}}'
+
+# baca antrean balasan user (drain default true = dikosongkan)
+curl -s https://devbox.sahalarbani.my.id/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"overlay","arguments":{"action":"replies"}}}'
+```
+
+Action lain: `show` {message?, code?}, `hide`, `clear_replies`,
+`status`. `code:""` membersihkan code; code tidak diisi berarti
+code lama dipertahankan.
