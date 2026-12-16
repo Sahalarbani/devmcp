@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.StatFs
 import com.arbdevai.devmcp.BuildConfig
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -96,8 +97,18 @@ class McpHttpServer(
         client.use { socket ->
             try {
                 socket.soTimeout = 120_000
-                val input = BufferedInputStream(socket.getInputStream())
-                val headerBytes = readHeaders(input) ?: return
+                // Respons besar (chunk file 512 KB-1 MB, base64 di
+                // content + structuredContent bisa >1 MB): send buffer
+                // besar + TCP_NODELAY supaya penulisan tidak tersendat
+                // potongan kecil.
+                try {
+                    socket.sendBufferSize = SEND_BUFFER_BYTES
+                    socket.tcpNoDelay = true
+                } catch (e: Exception) {
+                    // best effort; nilai bawaan tetap jalan
+                }
+                val stream = BufferedInputStream(socket.getInputStream())
+                val headerBytes = readHeaders(stream) ?: return
                 val headerText = String(headerBytes, Charsets.ISO_8859_1)
                 val lines = headerText.split("\r\n")
                 if (lines.isEmpty()) return
@@ -122,15 +133,54 @@ class McpHttpServer(
                 }
                 val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
                 val body = if (contentLength > 0) {
-                    readExactly(input, contentLength)
+                    readExactly(stream, contentLength)
                 } else {
                     ByteArray(0)
                 }
                 route(socket, method, path, headers, body)
+                closeGracefully(socket, stream)
             } catch (e: Exception) {
                 // Koneksi putus di tengah jalan itu wajar (tunnel/client);
-                // jangan spam log UI.
+                // jangan spam log UI. Kegagalan menulis respons dicatat
+                // sendBytes sendiri dengan jumlah byte terkirim.
             }
+        }
+    }
+
+    /**
+     * Tutup koneksi tanpa memotong respons besar (bug v0.5.1: body
+     * >~350 KB terpotong di klien, terbaca persis 28672 byte).
+     *
+     * Jalur lama: sendBytes menulis head+body sekali jalan ke stream
+     * socket mentah, lalu client.use langsung close(). Menutup socket
+     * selagi masih ada data belum terbaca di receive buffer membuat
+     * kernel mengirim RST, dan RST membuang data kirim yang belum
+     * ter-ACK — body besar yang belum selesai terkirim ke cloudflared
+     * terpotong di tengah walau Content-Length menjanjikan utuh.
+     *
+     * Perbaikannya urutan tutup yang benar: shutdownOutput (FIN
+     * antre sesudah seluruh data), lalu drain sisa input sampai EOF
+     * atau timeout singkat supaya receive buffer kosong, baru close
+     * oleh client.use. Klien tidak tertahan: FIN sudah terkirim
+     * sesudah body, drain hanya menahan thread ini sebentar.
+     */
+    private fun closeGracefully(socket: Socket, input: BufferedInputStream) {
+        try {
+            socket.shutdownOutput()
+        } catch (e: Exception) {
+            return
+        }
+        try {
+            socket.soTimeout = DRAIN_TIMEOUT_MS
+            val buffer = ByteArray(8192)
+            var drained = 0
+            while (drained < DRAIN_MAX_BYTES) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                drained += n
+            }
+        } catch (e: Exception) {
+            // timeout / koneksi sudah ditutup klien: selesai, close biasa
         }
     }
 
@@ -526,16 +576,45 @@ class McpHttpServer(
             head.append("$key: $value\r\n")
         }
         head.append("Connection: close\r\n\r\n")
-        val out = socket.getOutputStream()
-        out.write(head.toString().toByteArray(Charsets.ISO_8859_1))
-        out.write(data)
-        out.flush()
+        val headBytes = head.toString().toByteArray(Charsets.ISO_8859_1)
+        // Tulis lewat buffer 64 KB dan body per potong 32 KB sampai
+        // habis, flush sebelum kembali (handle lalu shutdownOutput +
+        // drain, lihat closeGracefully). Jalur lama menulis seluruh
+        // body sekali out.write(data) ke stream mentah lalu socket
+        // langsung ditutup client.use — body besar terpotong di
+        // klien (bug v0.5.1). Kegagalan di tengah dicatat dengan
+        // jumlah byte yang sempat terkirim, tidak ditelan diam-diam.
+        var written = 0
+        try {
+            val out = BufferedOutputStream(socket.getOutputStream(), WRITE_BUFFER_BYTES)
+            out.write(headBytes)
+            written += headBytes.size
+            var offset = 0
+            while (offset < data.size) {
+                val chunk = minOf(WRITE_CHUNK_BYTES, data.size - offset)
+                out.write(data, offset, chunk)
+                offset += chunk
+                written += chunk
+            }
+            out.flush()
+        } catch (e: Exception) {
+            ServerState.log(
+                "peringatan: respons HTTP $status terpotong, terkirim " +
+                    "$written dari ${headBytes.size + data.size} byte: ${e.message}"
+            )
+            throw e
+        }
     }
 
     companion object {
         /** Versi protokol MCP yang didukung, urut lama ke baru. */
         private val SUPPORTED_PROTOCOL_VERSIONS =
             listOf("2025-03-26", "2025-06-18", "2025-11-25")
+        private const val SEND_BUFFER_BYTES = 256 * 1024
+        private const val WRITE_BUFFER_BYTES = 64 * 1024
+        private const val WRITE_CHUNK_BYTES = 32 * 1024
+        private const val DRAIN_TIMEOUT_MS = 1_500
+        private const val DRAIN_MAX_BYTES = 256 * 1024
     }
 }
 
