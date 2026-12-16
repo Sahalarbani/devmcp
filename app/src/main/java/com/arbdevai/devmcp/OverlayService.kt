@@ -87,7 +87,7 @@ class OverlayService : Service() {
 
     private var orientation: String = ORIENTATION_PORTRAIT
     private var geo: OverlayGeometry = OverlayGeometry()
-    private var focusable: Boolean = false
+    private var panelFocusable: Boolean = false
     private var applyingSlider: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -330,8 +330,8 @@ class OverlayService : Service() {
     // ------------------------------------------------------------------
 
     private fun setFocusable(value: Boolean) {
-        if (focusable == value) return
-        focusable = value
+        if (panelFocusable == value) return
+        panelFocusable = value
         val params = panelParams ?: return
         params.flags = if (value) {
             params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
@@ -533,7 +533,7 @@ class OverlayService : Service() {
             background = roundedBg(Color.rgb(0x1E, 0x1E, 0x1E), 10)
             setPadding(dp(10), dp(8), dp(10), dp(8))
             setOnTouchListener { _, event ->
-                if (event.action == MotionEvent.ACTION_DOWN && !focusable) {
+                if (event.action == MotionEvent.ACTION_DOWN && !panelFocusable) {
                     focusReplyInput()
                 }
                 false
@@ -781,7 +781,7 @@ class OverlayService : Service() {
         private var moved = false
 
         override fun onTouch(view: View, event: MotionEvent): Boolean {
-            val params = if (isBubble) bubbleParams else panelParams
+            val params = (if (isBubble) bubbleParams else panelParams)
                 ?: return false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
