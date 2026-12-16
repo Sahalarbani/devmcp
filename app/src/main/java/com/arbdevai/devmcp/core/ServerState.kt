@@ -15,6 +15,9 @@ data class ServerStatus(
     val startedAtMs: Long = 0L,
     val tunnelState: TunnelState = TunnelState.MATI,
     val tunnelConnections: Int = 0,
+    // Protokol tunnel aktif (v0.5.2): setting saat launch, lalu
+    // protokol sebenarnya dari baris Registered cloudflared.
+    val tunnelProtocol: String = Settings.PROTOCOL_AUTO,
     val rootOk: Boolean? = null,
     val jobsRunning: Int = 0,
     val lastError: String? = null,

@@ -107,13 +107,30 @@ class Settings(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_TUNNEL_NOTIFICATIONS, value).apply()
 
     /**
-     * Wake lock opsional (v0.4.1): ON = partial wake lock selama
-     * server jalan (CPU tidak tidur dalam, baterai lebih boros),
-     * dilepas saat Stop. Default OFF.
+     * Wake lock opsional pintar (v0.4.1, diubah v0.5.2): ON = partial
+     * wake lock hanya ditahan saat layar mati dan server jalan;
+     * layar menyala = dilepas (hemat baterai). Default OFF.
      */
     var wakeLockEnabled: Boolean
         get() = prefs.getBoolean(KEY_WAKE_LOCK, false)
         set(value) = prefs.edit().putBoolean(KEY_WAKE_LOCK, value).apply()
+
+    /**
+     * Protokol transport tunnel cloudflared (v0.5.2): "auto"
+     * (bawaan cloudflared, QUIC dengan fallback), "quic" (UDP), atau
+     * "http2" (TCP, lebih tahan ISP/jaringan yang membuang paket
+     * UDP — tunnel putus 30-40 detik 2026-12-16 karena QUIC
+     * timeout). Diteruskan sebagai --protocol sebelum `run`;
+     * berlaku saat Start berikutnya.
+     */
+    var tunnelProtocol: String
+        get() = prefs.getString(KEY_TUNNEL_PROTOCOL, PROTOCOL_AUTO)
+            ?.takeIf { it in TUNNEL_PROTOCOLS } ?: PROTOCOL_AUTO
+        set(value) = prefs.edit()
+            .putString(
+                KEY_TUNNEL_PROTOCOL,
+                if (value in TUNNEL_PROTOCOLS) value else PROTOCOL_AUTO,
+            ).apply()
 
     /**
      * Server sedang jalan menurut niat user (v0.4.1, auto-restart):
@@ -164,6 +181,17 @@ class Settings(context: Context) {
         const val DEFAULT_PORT = 24711
         const val MIN_PORT = 1024
         const val MAX_PORT = 65535
+        const val PROTOCOL_AUTO = "auto"
+        const val PROTOCOL_QUIC = "quic"
+        const val PROTOCOL_HTTP2 = "http2"
+        val TUNNEL_PROTOCOLS = listOf(PROTOCOL_AUTO, PROTOCOL_QUIC, PROTOCOL_HTTP2)
+
+        /** Label protokol tunnel untuk UI/log. */
+        fun tunnelProtocolLabel(value: String): String = when (value) {
+            PROTOCOL_QUIC -> "QUIC"
+            PROTOCOL_HTTP2 -> "HTTP2"
+            else -> "Otomatis"
+        }
         private const val KEY_MCP_TOKEN = "mcp_token"
         private const val KEY_TUNNEL_TOKEN = "tunnel_token"
         private const val KEY_AUTOSTART = "autostart"
@@ -181,6 +209,7 @@ class Settings(context: Context) {
         private const val KEY_ADB_DEVICES = "adb_devices_json"
         private const val KEY_TUNNEL_NOTIFICATIONS = "tunnel_notifications"
         private const val KEY_WAKE_LOCK = "wake_lock"
+        private const val KEY_TUNNEL_PROTOCOL = "tunnel_protocol"
         private const val KEY_WAS_RUNNING = "was_running"
         private const val KEY_TOOL_CALLS_DATE = "tool_calls_date"
         private const val KEY_TOOL_CALLS_COUNT = "tool_calls_count"

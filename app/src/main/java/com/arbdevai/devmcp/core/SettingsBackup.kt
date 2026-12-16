@@ -23,6 +23,7 @@ object SettingsBackup {
         val autoCheckUpdate: Boolean,
         val tunnelNotifications: Boolean,
         val wakeLockEnabled: Boolean,
+        val tunnelProtocol: String,
         val readOnly: Boolean,
         val allowExec: Boolean,
         val allowInput: Boolean,
@@ -38,6 +39,7 @@ object SettingsBackup {
         autoCheckUpdate = settings.autoCheckUpdate,
         tunnelNotifications = settings.tunnelNotifications,
         wakeLockEnabled = settings.wakeLockEnabled,
+        tunnelProtocol = settings.tunnelProtocol,
         readOnly = settings.readOnly,
         allowExec = settings.allowExec,
         allowInput = settings.allowInput,
@@ -56,6 +58,7 @@ object SettingsBackup {
             .put("auto_check_update", data.autoCheckUpdate)
             .put("tunnel_notifications", data.tunnelNotifications)
             .put("wake_lock", data.wakeLockEnabled)
+            .put("tunnel_protocol", data.tunnelProtocol)
             .put("read_only", data.readOnly)
             .put("allow_exec", data.allowExec)
             .put("allow_input", data.allowInput)
@@ -116,6 +119,22 @@ object SettingsBackup {
                 )
             }
         }
+        // Protokol tunnel (v0.5.2): file export lama tidak punya
+        // field ini -> Otomatis, bukan error. Nilai asing = error.
+        fun tunnelProtocol(body: JSONObject): String {
+            val value = body.opt("tunnel_protocol")
+                ?: return Settings.PROTOCOL_AUTO
+            val text = value as? String ?: throw IllegalArgumentException(
+                "setting \"tunnel_protocol\" harus teks di file export."
+            )
+            if (text !in Settings.TUNNEL_PROTOCOLS) {
+                throw IllegalArgumentException(
+                    "tunnel_protocol di file export tidak dikenal: " +
+                        "$text (harus auto/quic/http2)."
+                )
+            }
+            return text
+        }
         val port = int("port")
         if (port !in Settings.MIN_PORT..Settings.MAX_PORT) {
             throw IllegalArgumentException(
@@ -138,6 +157,7 @@ object SettingsBackup {
             autoCheckUpdate = bool("auto_check_update"),
             tunnelNotifications = bool("tunnel_notifications"),
             wakeLockEnabled = bool("wake_lock"),
+            tunnelProtocol = tunnelProtocol(body),
             readOnly = bool("read_only"),
             allowExec = bool("allow_exec"),
             allowInput = bool("allow_input"),
@@ -155,6 +175,7 @@ object SettingsBackup {
         settings.autoCheckUpdate = data.autoCheckUpdate
         settings.tunnelNotifications = data.tunnelNotifications
         settings.wakeLockEnabled = data.wakeLockEnabled
+        settings.tunnelProtocol = data.tunnelProtocol
         settings.readOnly = data.readOnly
         settings.allowExec = data.allowExec
         settings.allowInput = data.allowInput
@@ -180,6 +201,7 @@ object SettingsBackup {
         add("Cek pembaruan otomatis", current.autoCheckUpdate, incoming.autoCheckUpdate, ::boolText)
         add("Notifikasi tunnel", current.tunnelNotifications, incoming.tunnelNotifications, ::boolText)
         add("Jaga CPU tetap bangun", current.wakeLockEnabled, incoming.wakeLockEnabled, ::boolText)
+        add("Protokol tunnel", current.tunnelProtocol, incoming.tunnelProtocol, Settings::tunnelProtocolLabel)
         add("Mode read-only", current.readOnly, incoming.readOnly, ::boolText)
         add("Izinkan exec", current.allowExec, incoming.allowExec, ::boolText)
         add("Izinkan input & ui_tap", current.allowInput, incoming.allowInput, ::boolText)

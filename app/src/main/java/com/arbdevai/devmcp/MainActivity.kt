@@ -201,6 +201,7 @@ private fun DevMcpScreen() {
         mutableStateOf(settings.tunnelNotifications)
     }
     var wakeLock by remember { mutableStateOf(settings.wakeLockEnabled) }
+    var tunnelProtocol by remember { mutableStateOf(settings.tunnelProtocol) }
 
     // Sesudah import pengaturan: baca ulang semua state UI dari
     // Settings supaya toggle/field langsung mencerminkan nilai baru.
@@ -217,6 +218,7 @@ private fun DevMcpScreen() {
         allowAdb = settings.allowAdb
         tunnelNotifications = settings.tunnelNotifications
         wakeLock = settings.wakeLockEnabled
+        tunnelProtocol = settings.tunnelProtocol
     }
 
     val notificationPermission = rememberLauncherForActivityResult(
@@ -400,6 +402,11 @@ private fun DevMcpScreen() {
                             settings.wakeLockEnabled = value
                             DevMcpService.applyWakeLockSetting()
                         },
+                        tunnelProtocol = tunnelProtocol,
+                        onTunnelProtocolChange = { value ->
+                            tunnelProtocol = value
+                            settings.tunnelProtocol = value
+                        },
                         onSettingsImported = { reloadSettingsFromStore() },
                     )
                 }
@@ -553,9 +560,12 @@ private fun StatusCard(status: com.arbdevai.devmcp.core.ServerStatus) {
     } else {
         "-"
     }
+    val protocolLabel =
+        com.arbdevai.devmcp.core.Settings.tunnelProtocolLabel(status.tunnelProtocol)
     val tunnelText = when (status.tunnelState) {
-        TunnelState.TERSAMBUNG -> "tersambung (${status.tunnelConnections} koneksi)"
-        TunnelState.MENYAMBUNG -> "menyambung..."
+        TunnelState.TERSAMBUNG ->
+            "tersambung (${status.tunnelConnections} koneksi, $protocolLabel)"
+        TunnelState.MENYAMBUNG -> "menyambung... ($protocolLabel)"
         TunnelState.ERROR -> "error"
         TunnelState.MATI -> "mati"
     }
@@ -991,6 +1001,8 @@ private fun SettingsTab(
     onTunnelNotificationsChange: (Boolean) -> Unit,
     wakeLock: Boolean,
     onWakeLockChange: (Boolean) -> Unit,
+    tunnelProtocol: String,
+    onTunnelProtocolChange: (String) -> Unit,
     onSettingsImported: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1089,12 +1101,52 @@ private fun SettingsTab(
             HorizontalDivider(color = DividerColor)
             SwitchRow(
                 label = "Jaga CPU tetap bangun",
-                description = "Wake lock selama server jalan: CPU tidak " +
-                    "tidur dalam saat layar mati, respons lebih sigap " +
-                    "tapi baterai lebih boros. Default mati.",
+                description = "Wake lock pintar: hanya ditahan saat " +
+                    "layar mati dan server jalan (CPU tidak tidur dalam, " +
+                    "tunnel tidak putus), dilepas saat layar menyala " +
+                    "supaya hemat baterai. Default mati.",
                 checked = wakeLock,
                 onCheckedChange = onWakeLockChange,
             )
+            HorizontalDivider(color = DividerColor)
+            Column(modifier = Modifier.padding(vertical = 10.dp)) {
+                Text("Protokol tunnel", color = TextMain, fontSize = 14.sp)
+                Text(
+                    "Otomatis = QUIC (UDP) dengan fallback. HTTP2 (TCP) " +
+                        "lebih tahan jaringan/ISP yang membuang paket UDP " +
+                        "— pilih HTTP2 bila tunnel sering putus. Berlaku " +
+                        "saat Start berikutnya.",
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.arbdevai.devmcp.core.Settings.TUNNEL_PROTOCOLS.forEach { value ->
+                        val active = value == tunnelProtocol
+                        Box(
+                            modifier = Modifier
+                                .background(
+                                    if (active) Lime else Color.Transparent,
+                                    RoundedCornerShape(999.dp),
+                                )
+                                .border(
+                                    1.dp,
+                                    if (active) Lime else Color(0xFF333333),
+                                    RoundedCornerShape(999.dp),
+                                )
+                                .clickable { onTunnelProtocolChange(value) }
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                com.arbdevai.devmcp.core.Settings
+                                    .tunnelProtocolLabel(value),
+                                color = if (active) Color.Black else TextMain,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                }
+            }
             HorizontalDivider(color = DividerColor)
             Row(
                 modifier = Modifier

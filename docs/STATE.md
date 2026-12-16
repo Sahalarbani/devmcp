@@ -2,6 +2,46 @@
 
 ## Status
 
+- v0.5.2 (vc18): kestabilan tunnel + fix bug respons besar
+  (paket kedua dari tiga upgrade yang disetujui user 2026-12-16).
+  BUG PRIORITAS dari tes live v0.5.1 (2026-12-16 18:13 WIB):
+  read_file_chunk 131072 byte OK, tetapi 262144 dan 524288 byte
+  respons HTTP terpotong persis di 28672 byte terbaca klien
+  (IncompleteRead deterministik), arah upload 512 KB aman. Akar di
+  McpHttpServer.sendBytes lama: head+body ditulis sekali
+  out.write(data) ke stream socket mentah, lalu handle menutup
+  socket langsung lewat client.use — menutup socket selagi receive
+  buffer belum kosong membuat kernel mengirim RST yang membuang
+  data kirim belum ter-ACK, body besar (base64 chunk di content +
+  structuredContent, >350 KB) terpotong walau Content-Length
+  menjanjikan utuh; kegagalan tulis juga ditelan catch diam-diam
+  di handle. Fix: send buffer socket 256 KB + TCP_NODELAY,
+  BufferedOutputStream 64 KB, body ditulis per potong 32 KB
+  sampai habis + flush, lalu closeGracefully (shutdownOutput
+  supaya FIN antre sesudah data, drain sisa input maks 1,5 detik /
+  256 KB sampai EOF, baru close); kegagalan tulis di tengah
+  di-log dengan byte terkirim/total. Batas chunk tetap 1 MB.
+  Opsi protokol tunnel di Pengaturan > Perilaku (chip
+  Otomatis/QUIC/HTTP2, Settings.tunnelProtocol default auto):
+  diteruskan --protocol <nilai> sebelum run (tunnel command
+  option menurut docs Cloudflare), dibaca tiap launch jadi
+  restart watchdog memakai nilai terbaru, perubahan berlaku
+  Start berikutnya. HTTP2 = TCP, untuk jaringan/ISP yang
+  membuang paket UDP (tunnel putus 30-40 detik 2026-12-16 QUIC
+  timeout). Protokol aktif tampil di log start ("tunnel
+  menyambung (protokol HTTP2)") dan baris Tunnel tab Server
+  (dari protocol= di baris Registered, jadi mode Otomatis yang
+  jatuh ke HTTP2 terlihat apa adanya). Export/import ikut
+  membawa tunnel_protocol (file export lama tanpa field ini =
+  Otomatis, nilai asing ditolak). Wake lock pintar: toggle
+  "Jaga CPU tetap bangun" (default tetap OFF) sekarang hanya
+  menahan partial wake lock saat layar mati DAN server jalan;
+  layar menyala dilepas. Receiver ACTION_SCREEN_OFF/ON di
+  service (dibersihkan onDestroy), keadaan awal dari
+  PowerManager.isInteractive, transisi ambil/lepas + alasannya
+  di-log. Jumlah tool tetap 34. Belum terbukti di HP: read chunk
+  512 KB utuh, tunnel HTTP2 tersambung, wake lock diambil saat
+  layar mati dan dilepas saat menyala.
 - v0.5.1 (vc17): paket "agent nggak trial-error lagi" (user
   menyetujui semua daftar upgrade 2026-12-16; ini paket pertama
   dari tiga, berikutnya kestabilan tunnel lalu log+health).

@@ -54,6 +54,8 @@ class DevMcpService : Service() {
     private var rootShell: RootShell? = null
     private var jobManager: JobManager? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile
+    private var screenOn = true
     private var autoStopRunnable: Runnable? = null
     @Volatile
     private var starting = false
@@ -89,6 +91,26 @@ class DevMcpService : Service() {
         }
     }
 
+    /**
+     * Receiver layar (v0.5.2, wake lock pintar): wake lock hanya
+     * ditahan saat layar mati dan server jalan; layar menyala CPU
+     * memang bangun sendiri, menahan wake lock hanya boros baterai.
+     */
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOn = false
+                    updateWakeLock()
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    screenOn = true
+                    updateWakeLock()
+                }
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         CrashReporter.install(this)
@@ -97,6 +119,15 @@ class DevMcpService : Service() {
         createNotificationChannel()
         registerReceiver(
             batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        )
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        screenOn = pm.isInteractive
+        registerReceiver(
+            screenReceiver,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            },
         )
     }
 
@@ -140,6 +171,11 @@ class DevMcpService : Service() {
         if (instance === this) instance = null
         try {
             unregisterReceiver(batteryReceiver)
+        } catch (e: Exception) {
+            // sudah ter-unregister
+        }
+        try {
+            unregisterReceiver(screenReceiver)
         } catch (e: Exception) {
             // sudah ter-unregister
         }
@@ -220,7 +256,6 @@ class DevMcpService : Service() {
                 // Niat user: server jalan. Bila proses dibunuh sistem,
                 // service yang hidup lagi menyalakan ulang (v0.4.1).
                 settings.wasRunning = true
-                acquireWakeLock()
                 ServerState.update {
                     it.copy(
                         running = true,
@@ -230,6 +265,12 @@ class DevMcpService : Service() {
                         port = port,
                     )
                 }
+                // Wake lock pintar: sesudah running=true supaya
+                // updateWakeLock melihat server jalan; diambil hanya
+                // bila layar sedang mati.
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                screenOn = pm.isInteractive
+                updateWakeLock()
                 ServerState.log("server MCP jalan di 127.0.0.1:$port (${tools.registry.size} tool)")
                 val tunnelToken = settings.tunnelToken
                 if (tunnelToken.isNotEmpty()) {
@@ -369,7 +410,7 @@ class DevMcpService : Service() {
         activeJobManager = null
         rootShell?.shutdown()
         rootShell = null
-        releaseWakeLock()
+        releaseWakeLock("server berhenti")
         if (ServerState.status.value.running) {
             ServerState.log("server berhenti ($reason)")
         }
@@ -401,13 +442,31 @@ class DevMcpService : Service() {
     }
 
     /**
-     * Wake lock opsional (v0.4.1): hanya diambil bila toggle
-     * "Jaga CPU tetap bangun" ON. Default OFF supaya baterai tidak
-     * terkuras; foreground service + tunnel tetap jalan tanpanya,
-     * CPU hanya boleh tidur dalam saat layar mati.
+     * Wake lock pintar (v0.4.1 toggle, v0.5.2 perilaku): toggle
+     * "Jaga CPU tetap bangun" ON berarti partial wake lock ditahan
+     * HANYA saat layar mati dan server jalan — saat itulah CPU bisa
+     * tidur dalam dan tunnel putus. Layar menyala wake lock dilepas
+     * (CPU bangun sendiri, menahannya hanya boros baterai).
+     * Default toggle OFF. Transisi ambil/lepas selalu di-log supaya
+     * bisa diverifikasi dari log app.
      */
+    private fun updateWakeLock() {
+        val shouldHold = ServerState.status.value.running &&
+            settings.wakeLockEnabled && !screenOn
+        if (shouldHold) {
+            acquireWakeLock()
+        } else {
+            releaseWakeLock(
+                when {
+                    !settings.wakeLockEnabled -> "toggle dimatikan"
+                    screenOn -> "layar menyala"
+                    else -> "server tidak jalan"
+                }
+            )
+        }
+    }
+
     private fun acquireWakeLock() {
-        if (!settings.wakeLockEnabled) return
         if (wakeLock?.isHeld == true) return
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -415,13 +474,17 @@ class DevMcpService : Service() {
                 setReferenceCounted(false)
                 acquire()
             }
-            ServerState.log("wake lock diambil: CPU dijaga tetap bangun selama server jalan")
+            ServerState.log(
+                "wake lock diambil: layar mati, CPU dijaga tetap bangun " +
+                    "selama server jalan"
+            )
         } catch (e: Exception) {
             ServerState.log("wakelock gagal: ${e.message}")
         }
     }
 
-    private fun releaseWakeLock() {
+    private fun releaseWakeLock(reason: String) {
+        val held = wakeLock?.isHeld == true
         try {
             wakeLock?.let {
                 if (it.isHeld) it.release()
@@ -430,16 +493,20 @@ class DevMcpService : Service() {
             // wake lock sudah lepas
         }
         wakeLock = null
+        if (held) {
+            ServerState.log("wake lock dilepas: $reason")
+        }
     }
 
     /** Toggle wake lock diubah UI saat server jalan: berlaku langsung. */
     private fun applyWakeLockSetting() {
         if (!ServerState.status.value.running) return
-        if (settings.wakeLockEnabled) {
-            acquireWakeLock()
-        } else {
-            releaseWakeLock()
-            ServerState.log("wake lock dilepas: CPU boleh tidur dalam")
+        updateWakeLock()
+        if (settings.wakeLockEnabled && screenOn) {
+            ServerState.log(
+                "wake lock pintar aktif: diambil otomatis saat layar mati, " +
+                    "dilepas saat layar menyala"
+            )
         }
     }
 

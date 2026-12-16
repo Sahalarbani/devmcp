@@ -276,9 +276,15 @@ class TunnelManager(private val context: Context) {
         // itu ke log); token ada di file privat chmod 600 dan
         // diteruskan lewat --token-file. Env TUNNEL_TOKEN di-unset
         // supaya tidak ada sisa dari environment mana pun.
-        // Posisi flag: --no-autoupdate + --loglevel sebelum `run`
-        // (tunnel command options), --token-file sesudah `run`
-        // (subcommand option). Lihat KDoc kelas ini.
+        // Posisi flag: --no-autoupdate + --loglevel + --protocol
+        // sebelum `run` (tunnel command options, --protocol menurut
+        // docs Cloudflare: cloudflared tunnel --protocol <auto|quic|
+        // http2> run), --token-file sesudah `run` (subcommand option).
+        // Lihat KDoc kelas ini. Protokol dibaca dari setting tiap
+        // launch, jadi restart watchdog/otomatis memakai nilai
+        // terbaru; perubahan setting berlaku Start berikutnya karena
+        // proses yang jalan tidak disentuh.
+        val protocol = settings.tunnelProtocol
         val script = buildString {
             append("export HOME=").append(shellQuote(context.filesDir.absolutePath)).append('\n')
             append("export SSL_CERT_FILE=").append(shellQuote(caFile.absolutePath)).append('\n')
@@ -286,7 +292,9 @@ class TunnelManager(private val context: Context) {
             append(RESOLV_SCRIPT)
             append("echo \"DEVMCP_CF_PID=\$\$\"\n")
             append("exec ").append(shellQuote(binary.absolutePath))
-            append(" tunnel --no-autoupdate --loglevel info run --token-file ")
+            append(" tunnel --no-autoupdate --loglevel info --protocol ")
+            append(protocol)
+            append(" run --token-file ")
             append(shellQuote(tokenFile.absolutePath)).append('\n')
         }
         val proc = try {
@@ -317,9 +325,15 @@ class TunnelManager(private val context: Context) {
         connections.set(0)
         launchAtMs = System.currentTimeMillis()
         ServerState.update {
-            it.copy(tunnelState = TunnelState.MENYAMBUNG, tunnelConnections = 0)
+            it.copy(
+                tunnelState = TunnelState.MENYAMBUNG,
+                tunnelConnections = 0,
+                tunnelProtocol = protocol,
+            )
         }
-        ServerState.log("tunnel menyambung")
+        ServerState.log(
+            "tunnel menyambung (protokol ${Settings.tunnelProtocolLabel(protocol)})"
+        )
         Thread { readLog(proc) }
             .apply { isDaemon = true; name = "devmcp-tunnel-log"; start() }
         Thread { watch(proc) }
@@ -459,10 +473,18 @@ class TunnelManager(private val context: Context) {
                 val count = connections.incrementAndGet()
                 restartAttempts.set(0)
                 lastConnectedAtMs = System.currentTimeMillis()
+                // Protokol sebenarnya dari cloudflared (protocol=quic
+                // / protocol=http2 di baris Registered): tab Server
+                // menampilkan ini, bukan hanya setting — mode
+                // Otomatis bisa saja jatuh ke HTTP2 sendiri.
+                val actualProtocol = Regex("protocol=(\\w+)")
+                    .find(line)?.groupValues?.get(1)
+                    ?.takeIf { it in Settings.TUNNEL_PROTOCOLS }
                 ServerState.update {
                     it.copy(
                         tunnelState = TunnelState.TERSAMBUNG,
                         tunnelConnections = count,
+                        tunnelProtocol = actualProtocol ?: it.tunnelProtocol,
                         tunnelConnectedSinceMs = if (count == 1) {
                             System.currentTimeMillis()
                         } else {
