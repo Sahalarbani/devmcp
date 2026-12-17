@@ -52,7 +52,7 @@ data class AdbDevice(
         get() = when {
             connected -> "terhubung"
             paired && connectPort > 0 -> "sudah pair, belum terhubung"
-            paired -> "sudah pair, isi port connect"
+            paired -> "sudah pair, belum terhubung — tap Sambung"
             else -> "dikenal, belum terhubung"
         }
 }
@@ -199,10 +199,25 @@ object AdbWirelessManager {
                 markError(host, e.message)
                 throw e
             } catch (t: Throwable) {
-                val msg = "Pairing ke $host:$port gagal: " +
-                    safeMessage(t, code) +
-                    ". Pastikan Wireless debugging aktif, dialog pairing " +
-                    "tetap terbuka, dan kedua HP di jaringan yang sama."
+                val raw = safeMessage(t, code)
+                // ECONNREFUSED diterjemahkan, bukan ditampilkan
+                // mentah: penyebab tersering port pairing basi
+                // (dialog ditutup/dibuka ulang, port ganti) —
+                // kejadian nyata 2026-12-17 tiga kali berturut-turut.
+                val msg = if (isAdbConnectionRefused(raw)) {
+                    "Pairing ke $host:$port ditolak HP satunya " +
+                        "(koneksi ditolak). Dialog pairing kemungkinan " +
+                        "sudah tertutup atau port pairing sudah ganti " +
+                        "— port itu berubah tiap dialog dibuka ulang. " +
+                        "Buka lagi dialog \"Pair device with pairing " +
+                        "code\" di HP satunya, tunggu deteksi segar " +
+                        "di form, lalu ketik kode barunya."
+                } else {
+                    "Pairing ke $host:$port gagal: " + raw +
+                        ". Pastikan Wireless debugging aktif, dialog " +
+                        "pairing tetap terbuka, dan kedua HP di " +
+                        "jaringan yang sama."
+                }
                 markError(host, msg)
                 throw AdbWirelessException(msg)
             }
@@ -257,10 +272,19 @@ object AdbWirelessManager {
                 markError(host, e.message)
                 throw e
             } catch (t: Throwable) {
-                val msg = "Connect ke $host:$port gagal: " +
-                    safeMessage(t, null) +
-                    ". Pastikan sudah pair, Wireless debugging aktif, " +
-                    "dan kedua HP di jaringan yang sama."
+                val raw = safeMessage(t, null)
+                val msg = if (isAdbConnectionRefused(raw)) {
+                    "Sambung ke $host:$port ditolak HP satunya " +
+                        "(koneksi ditolak). Wireless debugging mungkin " +
+                        "mati atau port connect sudah ganti. Nyalakan " +
+                        "lagi Wireless debugging di HP itu dan " +
+                        "cocokkan port connect di layar utamanya " +
+                        "(bukan port pairing), lalu coba sambung lagi."
+                } else {
+                    "Connect ke $host:$port gagal: " + raw +
+                        ". Pastikan sudah pair, Wireless debugging " +
+                        "aktif, dan kedua HP di jaringan yang sama."
+                }
                 markError(host, msg)
                 throw AdbWirelessException(msg)
             }

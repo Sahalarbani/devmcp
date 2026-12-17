@@ -6,6 +6,10 @@
     <!-- network info: SSID/sinyal/link speed WiFi (detail via root
          dumpsys wifi karena SSID dari API butuh izin lokasi). -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Form ADB wireless v0.6.1: multicast lock selama discovery
+         mDNS (_adb-tls-pairing/_adb-tls-connect) supaya paket
+         multicast tidak dibuang ROM saat WiFi hemat daya. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

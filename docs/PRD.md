@@ -71,3 +71,25 @@ bebas + kirim. Asisten mengirim arahan+code dan membaca antrean
 balasan lewat tool MCP `overlay` (show/hide/set_message/replies/
 clear_replies/status, total 35 tool). Izin SYSTEM_ALERT_WINDOW
 diaktifkan user manual di Pengaturan > Panel arahan.
+
+## Form ADB wireless satu tombol (v0.6.1, disetujui user 2026-12-17)
+
+Form lama (4 field + dua port + tombol Pair dan Sambung sekaligus)
+membingungkan user di kejadian nyata: pairing HP tamu sukses tapi
+connect tidak pernah terjadi dan pemilik HP keburu pulang. Form baru:
+HP target ditemukan otomatis lewat mDNS (`_adb-tls-pairing._tcp` +
+`_adb-tls-connect._tcp`, pola DrxTool), user hanya mengetik kode
+6 digit, satu tombol "Pair & Sambung" menjalankan pairing lalu
+langsung menyambung (port connect dari discovery, fallback
+manual/tersimpan, tunggu discovery sebentar sebelum menyerah).
+Field manual disembunyikan di balik "Isi manual". Connect gagal
+sesudah pairing sukses = tombol "Coba sambung lagi" (retry connect
+saja, tidak pairing ulang). Perangkat sudah paired tapi belum
+terhubung punya tombol Sambung yang jelas di daftar. Langkah 1-2-3
+dan pesan hasil tampil dekat tombol. Deteksi segar selalu
+menimpa port lama (port pairing ephemeral, ganti tiap dialog
+dibuka ulang — log DrxTool membuktikan port basi menyebabkan
+ECONNREFUSED berulang), deteksi hilang menandai basi dan
+menonaktifkan tombol sampai segar lagi, tanpa fallback loopback
+untuk host remote, error koneksi ditolak diterjemahkan ke langkah
+berikutnya. Jumlah tool tetap 35.

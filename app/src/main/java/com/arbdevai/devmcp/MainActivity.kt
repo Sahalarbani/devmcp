@@ -92,7 +92,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.arbdevai.devmcp.core.AdbDevice
+import com.arbdevai.devmcp.core.AdbServiceDiscovery
 import com.arbdevai.devmcp.core.AdbWirelessManager
+import com.arbdevai.devmcp.core.DiscoveredAdbService
+import com.arbdevai.devmcp.core.chooseAdbPairingTarget
+import com.arbdevai.devmcp.core.isStaleAdbPairingPort
+import com.arbdevai.devmcp.core.resolveAdbConnectPort
+import com.arbdevai.devmcp.core.sameAdbHost
 import com.arbdevai.devmcp.core.CommandHistory
 import com.arbdevai.devmcp.core.CommandHistoryEntry
 import com.arbdevai.devmcp.core.CommandResult
@@ -110,6 +116,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 // Palet mockup redesain v0.3.0: dark OLED + volt lime, kartu #141414.
 private val Lime = Color(0xFFC6F135)
@@ -1450,24 +1459,92 @@ private fun SettingsBackupCard(onSettingsImported: () -> Unit) {
 }
 
 /**
- * Seksi ADB wireless (v0.4.0): daftar perangkat dikenal/terhubung,
- * form pair manual (host, port pairing, kode 6 digit), dan form
- * connect (host, port connect). Di HP satunya: Developer options >
- * Wireless debugging > Pair device with pairing code. Kode pairing
- * tidak disimpan dan dibersihkan dari form sesudah dicoba.
+ * Seksi ADB wireless (v0.6.1): form satu tombol "Pair & Sambung".
+ *
+ * Latar: form lama (v0.4.0-v0.6.0) menampilkan 4 field + dua port +
+ * dua tombol (Pair dan Sambung) sekaligus tanpa urutan jelas. User
+ * berhasil pairing HP tamu tapi connect tidak pernah terjadi karena
+ * bingung langkah berikutnya, dan pemilik HP keburu pulang
+ * (2026-12-17, "form lu bikin bingung").
+ *
+ * Sekarang HP target ditemukan otomatis lewat mDNS
+ * (_adb-tls-pairing._tcp + _adb-tls-connect._tcp, pola
+ * PairingDiscovery/ConnectDiscovery DrxTool yang terbukti): user
+ * hanya mengetik kode 6 digit, satu tombol menjalankan pairing lalu
+ * langsung menyambung memakai port connect hasil discovery
+ * (fallback port manual/tersimpan, lalu menunggu discovery sebentar
+ * sebelum menyerah). Field manual (host, port pairing, port
+ * connect) disembunyikan di balik "Isi manual". Anti port basi
+ * (data log DrxTool kejadian yang sama): discovery di sana
+ * BEKERJA (connect 35263 + pairing 35971 ketemu) tetapi tombol
+ * Pair tetap memakai port lama 36235 dan ECONNREFUSED tiga kali
+ * sementara port pairing berganti 35403 lalu 42847 tiap dialog
+ * dibuka ulang — aturan "prefill tidak menimpa ketikan user"
+ * kalah oleh port ephemeral. Di sini deteksi segar SELALU
+ * menimpa field dan target tombol (chooseAdbPairingTarget),
+ * kartu deteksi menampilkan IP + port pairing + port connect +
+ * waktu deteksi, layanan hilang menandai port lama basi +
+ * membersihkan kode sesi lama + menonaktifkan tombol sampai
+ * deteksi segar (atau field diganti port dialog baru), port
+ * berubah saat kode diketik memunculkan pengingat kode mungkin
+ * ikut ganti, tidak ada fallback loopback untuk host remote, dan
+ * ECONNREFUSED diterjemahkan ke langkah berikutnya. Bila connect
+ * gagal
+ * sesudah pairing sukses, tombol menjadi "Coba sambung lagi" —
+ * retry connect saja, tidak pairing ulang karena trust sudah
+ * tersimpan. Perangkat yang sudah paired tapi belum terhubung
+ * (mis. entri lama) punya tombol Sambung yang jelas di daftar.
+ * Kode pairing tidak disimpan dan dibersihkan sesudah dicoba.
  */
 @Composable
 private fun AdbWirelessCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val devices by AdbWirelessManager.devices.collectAsStateWithLifecycle()
+
+    // Discovery mDNS hanya selama kartu ini tampil di layar.
+    val pairingDiscovery = remember(context) {
+        AdbServiceDiscovery(context, "_adb-tls-pairing._tcp")
+    }
+    val connectDiscovery = remember(context) {
+        AdbServiceDiscovery(context, "_adb-tls-connect._tcp")
+    }
+    val discoveredPairing by pairingDiscovery.discovered
+        .collectAsStateWithLifecycle()
+    val discoveredConnect by connectDiscovery.discovered
+        .collectAsStateWithLifecycle()
+    DisposableEffect(pairingDiscovery, connectDiscovery) {
+        pairingDiscovery.start()
+        connectDiscovery.start()
+        onDispose {
+            pairingDiscovery.stop()
+            connectDiscovery.stop()
+        }
+    }
+
+    var pairingCode by remember { mutableStateOf("") }
+    var manualOpen by remember { mutableStateOf(false) }
     var host by remember { mutableStateOf("") }
     var pairingPort by remember { mutableStateOf("") }
-    var pairingCode by remember { mutableStateOf("") }
     var connectPort by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var messageError by remember { mutableStateOf(false) }
+    // Pesan hasil operasi daftar perangkat ditampilkan dekat daftar,
+    // pesan form dekat tombol utama — bukan terpisah jauh dari aksi.
+    var messageNearDevices by remember { mutableStateOf(false) }
+    // Host yang sudah berhasil di-pair tapi belum terhubung: tombol
+    // utama menjadi "Coba sambung lagi" untuk host ini.
+    var retryHost by remember { mutableStateOf<String?>(null) }
+    // Anti port basi (kejadian 2026-12-17): deteksi pairing
+    // sebelumnya + port deteksi yang layanannya sudah hilang.
+    // Port pairing ephemeral, ganti tiap dialog dibuka ulang;
+    // deteksi segar selalu menimpa field, deteksi hilang menandai
+    // port lama basi dan menonaktifkan tombol sampai segar lagi.
+    var previousPairing by remember {
+        mutableStateOf<DiscoveredAdbService?>(null)
+    }
+    var stalePairingPort by remember { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(context) {
         withContext(Dispatchers.IO) {
@@ -1476,27 +1553,312 @@ private fun AdbWirelessCard() {
         }
     }
 
-    fun runOperation(
-        progress: String,
-        clearCode: Boolean = false,
-        block: () -> String,
-    ) {
+    fun showMessage(text: String, error: Boolean, nearDevices: Boolean) {
+        message = text
+        messageError = error
+        messageNearDevices = nearDevices
+    }
+
+    // Deteksi segar SELALU menimpa field host/port pairing — port
+    // pairing ephemeral dan ganti tiap dialog dibuka ulang, jadi
+    // ketikan lama tidak boleh menang (akar bug ECONNREFUSED
+    // berulang 2026-12-17: discovery 35971/35403/42847, tombol
+    // tetap memakai 36235 basi). Kode terikat sesi deteksi: port
+    // berubah saat kode sudah diketik = ingatkan kode mungkin ikut
+    // ganti; layanan hilang = kode sesi lama dibersihkan dan port
+    // lama ditandai basi.
+    LaunchedEffect(discoveredPairing) {
+        val found = discoveredPairing
+        val previous = previousPairing
+        when {
+            found != null -> {
+                if (previous != null &&
+                    (previous.port != found.port ||
+                        !sameAdbHost(previous.host, found.host)) &&
+                    pairingCode.isNotEmpty()
+                ) {
+                    showMessage(
+                        "Port pairing berubah jadi ${found.port} " +
+                            "(dialog di HP satunya dibuka ulang). Kode " +
+                            "6 digit mungkin ikut ganti — cocokkan lagi " +
+                            "dengan layar HP itu sebelum tap Pair & " +
+                            "Sambung.",
+                        error = false,
+                        nearDevices = false,
+                    )
+                }
+                host = found.host
+                pairingPort = found.port.toString()
+                stalePairingPort = null
+            }
+            previous != null -> {
+                stalePairingPort = previous.port
+                pairingCode = ""
+            }
+        }
+        previousPairing = found
+    }
+    LaunchedEffect(discoveredConnect) {
+        val found = discoveredConnect
+        if (found != null &&
+            (host.isBlank() || sameAdbHost(found.host, host))
+        ) {
+            // Port connect juga bisa ganti saat Wireless debugging
+            // dimatikan-dinyalakan; deteksi segar menimpa field.
+            connectPort = found.port.toString()
+        }
+    }
+
+    /** Port connect terbaik yang diketahui sekarang untuk [targetHost]. */
+    fun knownConnectPort(targetHost: String): Int? =
+        resolveAdbConnectPort(
+            host = targetHost,
+            discovered = connectDiscovery.discovered.value,
+            // Port manual hanya untuk host yang sama dengan field
+            // host — jangan memakai port HP lain dari field lama.
+            manualPort = if (host.isBlank() ||
+                sameAdbHost(host, targetHost)
+            ) {
+                connectPort.toIntOrNull()
+            } else {
+                null
+            },
+            savedPort = devices.firstOrNull {
+                sameAdbHost(it.host, targetHost)
+            }?.connectPort,
+        )
+
+    /** Sambungkan ke host yang sudah paired; dipakai tombol
+     *  "Coba sambung lagi" dan tombol Sambung di daftar perangkat. */
+    fun connectPaired(targetHost: String, nearDevices: Boolean) {
         if (busy) return
+        val port = knownConnectPort(targetHost)
+        if (port == null) {
+            // Sudah pair, tinggal port connect yang belum ketemu:
+            // buka form manual terisi host-nya dan arahkan user ke
+            // satu-satunya field yang perlu diisi.
+            retryHost = targetHost
+            manualOpen = true
+            host = targetHost
+            showMessage(
+                "$targetHost sudah pair, tinggal menyambung. Port " +
+                    "connect belum ketemu otomatis — isi Port connect " +
+                    "dari layar utama Wireless debugging HP satunya " +
+                    "(bukan port pairing), lalu tap Coba sambung lagi. " +
+                    "Tidak perlu pairing ulang.",
+                error = false,
+                nearDevices = false,
+            )
+            return
+        }
         busy = true
-        messageError = false
-        message = progress
+        showMessage(
+            "Menyambungkan ke $targetHost:$port...",
+            error = false,
+            nearDevices = nearDevices,
+        )
         scope.launch {
             try {
-                message = withContext(Dispatchers.IO) { block() }
+                val connected = withContext(Dispatchers.IO) {
+                    AdbWirelessManager.connect(targetHost, port)
+                }
+                retryHost = null
+                showMessage(
+                    "Terhubung ke ${connected.serial}. Asisten sekarang " +
+                        "bisa memakai tool adb_* ke HP itu.",
+                    error = false,
+                    nearDevices = nearDevices,
+                )
             } catch (e: Exception) {
-                messageError = true
-                message = e.message ?: "Operasi ADB gagal."
+                retryHost = targetHost
+                manualOpen = true
+                host = targetHost
+                if (connectPort.isBlank()) connectPort = port.toString()
+                showMessage(
+                    "Sambung ke $targetHost:$port gagal: " +
+                        "${e.message ?: "tidak diketahui"}. Periksa " +
+                        "Port connect di Isi manual, lalu tap Coba " +
+                        "sambung lagi — tidak perlu pairing ulang.",
+                    error = true,
+                    nearDevices = false,
+                )
             } finally {
-                if (clearCode) pairingCode = ""
                 busy = false
             }
         }
     }
+
+    /** Satu tombol: pairing, lalu langsung menyambung. */
+    fun pairAndConnect() {
+        if (busy) return
+        // Deteksi segar selalu menang atas field manual lama;
+        // manual hanya bila discovery belum menemukan apa-apa.
+        // Tidak ada fallback loopback 127.0.0.1 untuk host remote —
+        // itu hanya masuk akal pairing HP sendiri dan menggandakan
+        // error membingungkan (kejadian 2026-12-17).
+        val target = chooseAdbPairingTarget(
+            discovered = pairingDiscovery.discovered.value,
+            manualHost = host,
+            manualPort = pairingPort.toIntOrNull(),
+        ) ?: return
+        if (!target.fromDiscovery &&
+            isStaleAdbPairingPort(target.port, stalePairingPort)
+        ) {
+            showMessage(
+                "Port pairing ${target.port} sudah basi — dialog " +
+                    "pairing di HP satunya tertutup atau portnya " +
+                    "berubah. Buka lagi dialog Pair device with " +
+                    "pairing code di HP itu dan tunggu deteksi segar.",
+                error = true,
+                nearDevices = false,
+            )
+            return
+        }
+        val targetHost = target.host
+        val targetPairingPort = target.port
+        val code = pairingCode
+        busy = true
+        showMessage(
+            "Pairing ke $targetHost:$targetPairingPort...",
+            error = false,
+            nearDevices = false,
+        )
+        scope.launch {
+            try {
+                try {
+                    withContext(Dispatchers.IO) {
+                        AdbWirelessManager.pair(
+                            targetHost, targetPairingPort, code
+                        )
+                    }
+                } catch (e: Exception) {
+                    showMessage(
+                        "Langkah pairing gagal: " +
+                            "${e.message ?: "tidak diketahui"}",
+                        error = true,
+                        nearDevices = false,
+                    )
+                    return@launch
+                }
+                // Pairing sukses: trust tersimpan, langkah berikutnya
+                // hanya connect — jangan pernah pairing ulang.
+                var port = knownConnectPort(targetHost)
+                if (port == null) {
+                    showMessage(
+                        "Pairing berhasil. Mencari port connect " +
+                            "otomatis...",
+                        error = false,
+                        nearDevices = false,
+                    )
+                    val found = connectDiscovery.awaitFor(targetHost, 8_000)
+                    port = found?.port ?: knownConnectPort(targetHost)
+                }
+                if (port == null) {
+                    retryHost = targetHost
+                    manualOpen = true
+                    host = targetHost
+                    showMessage(
+                        "Pairing ke $targetHost berhasil, tapi port " +
+                            "connect belum ketemu otomatis. Isi Port " +
+                            "connect dari layar utama Wireless debugging " +
+                            "HP satunya di bawah, lalu tap Coba sambung " +
+                            "lagi. Tidak perlu pairing ulang.",
+                        error = false,
+                        nearDevices = false,
+                    )
+                    return@launch
+                }
+                showMessage(
+                    "Pairing berhasil. Menyambungkan ke " +
+                        "$targetHost:$port...",
+                    error = false,
+                    nearDevices = false,
+                )
+                try {
+                    val connected = withContext(Dispatchers.IO) {
+                        AdbWirelessManager.connect(targetHost, port)
+                    }
+                    retryHost = null
+                    showMessage(
+                        "Terhubung ke ${connected.serial}. Asisten " +
+                            "sekarang bisa memakai tool adb_* ke HP itu.",
+                        error = false,
+                        nearDevices = false,
+                    )
+                } catch (e: Exception) {
+                    retryHost = targetHost
+                    manualOpen = true
+                    host = targetHost
+                    connectPort = port.toString()
+                    showMessage(
+                        "Pairing ke $targetHost berhasil, tapi sambung " +
+                            "ke $targetHost:$port gagal: " +
+                            "${e.message ?: "tidak diketahui"}. " +
+                            "Perbaiki Port connect di bawah, lalu tap " +
+                            "Coba sambung lagi — tidak perlu pairing " +
+                            "ulang.",
+                        error = true,
+                        nearDevices = false,
+                    )
+                }
+            } finally {
+                pairingCode = ""
+                busy = false
+            }
+        }
+    }
+
+    fun disconnectDevice(device: AdbDevice) {
+        if (busy) return
+        busy = true
+        showMessage(
+            "Memutuskan ${device.serial}...",
+            error = false,
+            nearDevices = true,
+        )
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    AdbWirelessManager.disconnect(serial = device.serial)
+                }
+                showMessage(
+                    "Koneksi ke ${device.serial} diputuskan.",
+                    error = false,
+                    nearDevices = true,
+                )
+            } catch (e: Exception) {
+                showMessage(
+                    e.message ?: "Memutuskan koneksi gagal.",
+                    error = true,
+                    nearDevices = true,
+                )
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    val pairingTarget = chooseAdbPairingTarget(
+        discovered = discoveredPairing,
+        manualHost = host,
+        manualPort = pairingPort.toIntOrNull(),
+    )
+    // Tombol nonaktif bila satu-satunya target adalah port manual
+    // basi (layanan deteksi hilang) sampai deteksi segar datang
+    // atau user mengganti field dengan port dialog baru.
+    val pairTargetReady = pairingTarget != null &&
+        (pairingTarget.fromDiscovery ||
+            (manualOpen &&
+                !isStaleAdbPairingPort(
+                    pairingTarget.port, stalePairingPort
+                )))
+    val mainButtonText = when {
+        busy -> "Memproses..."
+        retryHost != null -> "Coba sambung lagi"
+        else -> "Pair & Sambung"
+    }
+    val mainButtonEnabled = !busy &&
+        (retryHost != null || (pairTargetReady && pairingCode.length == 6))
 
     CardBox {
         Column(
@@ -1504,144 +1866,246 @@ private fun AdbWirelessCard() {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                "Hubungkan DevMCP ke HP lain Android 11+ lewat " +
-                    "Wireless debugging. Di HP satunya buka Developer " +
-                    "options > Wireless debugging > Pair device with " +
-                    "pairing code, lalu isi host, port pairing, dan " +
-                    "kode 6 digit di bawah. Sesudah pair, sambungkan " +
-                    "memakai port connect dari layar utama Wireless " +
-                    "debugging (beda dari port pairing).",
+                "Sambungkan DevMCP ke HP lain Android 11+ lewat " +
+                    "Wireless debugging, supaya asisten bisa bekerja " +
+                    "di HP itu lewat tool adb_*.",
                 color = TextMuted,
                 fontSize = 12.sp,
             )
-            if (devices.isEmpty()) {
-                Text(
-                    "Belum ada perangkat ADB dikenal.",
-                    color = TextMuted,
-                    fontSize = 13.sp,
-                )
-            } else {
+            if (devices.isNotEmpty()) {
                 devices.forEach { device ->
                     AdbDeviceRow(
                         device = device,
                         busy = busy,
-                        onConnect = {
-                            runOperation("Menyambungkan ke ${device.serial}...") {
-                                val connected = AdbWirelessManager.connect(
-                                    device.host, device.connectPort
-                                )
-                                "Terhubung ke ${connected.serial}."
-                            }
-                        },
-                        onDisconnect = {
-                            runOperation("Memutuskan ${device.serial}...") {
-                                AdbWirelessManager.disconnect(
-                                    serial = device.serial
-                                )
-                                "Koneksi ke ${device.serial} diputuskan."
-                            }
-                        },
-                        onFillForm = {
-                            host = device.host
-                            messageError = false
-                            message = "Host ${device.host} diisi. Masukkan " +
-                                "port connect dari layar Wireless " +
-                                "debugging HP satunya, lalu Sambung."
-                        },
+                        onConnect = { connectPaired(device.host, true) },
+                        onDisconnect = { disconnectDevice(device) },
+                    )
+                }
+                if (messageNearDevices) {
+                    message?.let { text ->
+                        Text(
+                            text,
+                            color = if (messageError) ErrorRed else Lime,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+                HorizontalDivider(color = DividerColor)
+            }
+            Text(
+                "1. Di HP satunya nyalakan Developer options > " +
+                    "Wireless debugging, lalu tap \"Pair device with " +
+                    "pairing code\".",
+                color = TextMain,
+                fontSize = 12.sp,
+            )
+            Text(
+                "2. Tunggu HP-nya ketemu di bawah, lalu ketik kode " +
+                    "6 digit dari HP itu.",
+                color = TextMain,
+                fontSize = 12.sp,
+            )
+            Text(
+                "3. Tap Pair & Sambung — sesudah pairing, DevMCP " +
+                    "menyambung sendiri.",
+                color = TextMain,
+                fontSize = 12.sp,
+            )
+            AdbDiscoveryStatus(
+                pairing = discoveredPairing,
+                connect = discoveredConnect,
+                manualOpen = manualOpen,
+                stalePairingPort = stalePairingPort,
+            )
+            AdbTextField(
+                label = "Kode 6 digit dari HP satunya",
+                value = pairingCode,
+                onValueChange = {
+                    pairingCode = it.filter { c -> c.isDigit() }.take(6)
+                },
+                keyboardType = KeyboardType.NumberPassword,
+                password = true,
+            )
+            if (!messageNearDevices) {
+                message?.let { text ->
+                    Text(
+                        text,
+                        color = if (messageError) ErrorRed else Lime,
+                        fontSize = 12.sp,
                     )
                 }
             }
-            HorizontalDivider(color = DividerColor)
-            AdbTextField(
-                label = "Host HP satunya (IP/hostname)",
-                value = host,
-                onValueChange = { host = it.trim() },
-                keyboardType = KeyboardType.Uri,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AdbTextField(
-                    label = "Port pairing",
-                    value = pairingPort,
-                    onValueChange = {
-                        pairingPort = it.filter { c -> c.isDigit() }.take(5)
-                    },
-                    keyboardType = KeyboardType.Number,
-                    modifier = Modifier.weight(1f),
-                )
-                AdbTextField(
-                    label = "Kode 6 digit",
-                    value = pairingCode,
-                    onValueChange = {
-                        pairingCode = it.filter { c -> c.isDigit() }.take(6)
-                    },
-                    keyboardType = KeyboardType.NumberPassword,
-                    modifier = Modifier.weight(1f),
-                    password = true,
-                )
-            }
-            UpdateOutlinedButton(
-                text = if (busy) "Memproses..." else "Pair",
-                enabled = !busy && host.isNotBlank() &&
-                    pairingPort.isNotBlank() && pairingCode.length == 6,
+            Button(
+                onClick = {
+                    val retry = retryHost
+                    if (retry != null) {
+                        connectPaired(retry, false)
+                    } else {
+                        pairAndConnect()
+                    }
+                },
+                enabled = mainButtonEnabled,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Lime,
+                    contentColor = Color.Black,
+                ),
             ) {
-                val targetHost = host
-                val targetPort = pairingPort.toIntOrNull() ?: 0
-                val code = pairingCode
-                runOperation(
-                    "Pairing ke $targetHost:$targetPort...",
-                    clearCode = true,
-                ) {
-                    AdbWirelessManager.pair(targetHost, targetPort, code)
-                    "Pairing ke $targetHost berhasil. Sekarang isi " +
-                        "port connect lalu Sambung."
-                }
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AdbTextField(
-                    label = "Port connect",
-                    value = connectPort,
-                    onValueChange = {
-                        connectPort = it.filter { c -> c.isDigit() }.take(5)
-                    },
-                    keyboardType = KeyboardType.Number,
-                    modifier = Modifier.weight(1f),
-                )
-                Button(
-                    onClick = {
-                        val targetHost = host
-                        val targetPort = connectPort.toIntOrNull() ?: 0
-                        runOperation(
-                            "Menyambungkan ke $targetHost:$targetPort..."
-                        ) {
-                            val connected = AdbWirelessManager.connect(
-                                targetHost, targetPort
-                            )
-                            "Terhubung ke ${connected.serial}."
-                        }
-                    },
-                    enabled = !busy && host.isNotBlank() &&
-                        connectPort.isNotBlank(),
-                    modifier = Modifier.height(48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Lime,
-                        contentColor = Color.Black,
-                    ),
-                ) {
-                    Text("Sambung", fontWeight = FontWeight.Bold)
-                }
-            }
-            message?.let { text ->
                 Text(
-                    text,
-                    color = if (messageError) ErrorRed else Lime,
+                    mainButtonText,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            if (retryHost != null) {
+                TextButton(
+                    onClick = {
+                        retryHost = null
+                        message = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "Batal, pair HP lain",
+                        color = TextMuted,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+            TextButton(
+                onClick = { manualOpen = !manualOpen },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    if (manualOpen) {
+                        "Pakai deteksi otomatis"
+                    } else {
+                        "Isi manual (kalau HP tidak ketemu otomatis)"
+                    },
+                    color = Lime,
+                    fontSize = 13.sp,
+                )
+            }
+            if (manualOpen) {
+                Text(
+                    "Cadangan bila deteksi otomatis gagal. Port " +
+                        "pairing tampil di dialog \"Pair device with " +
+                        "pairing code\"; port connect tampil di layar " +
+                        "utama Wireless debugging — dua port itu " +
+                        "memang beda.",
+                    color = TextMuted,
                     fontSize = 12.sp,
                 )
+                AdbTextField(
+                    label = "Host HP satunya (IP/hostname)",
+                    value = host,
+                    onValueChange = { host = it.trim() },
+                    keyboardType = KeyboardType.Uri,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AdbTextField(
+                        label = "Port pairing",
+                        value = pairingPort,
+                        onValueChange = {
+                            pairingPort =
+                                it.filter { c -> c.isDigit() }.take(5)
+                        },
+                        keyboardType = KeyboardType.Number,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AdbTextField(
+                        label = "Port connect",
+                        value = connectPort,
+                        onValueChange = {
+                            connectPort =
+                                it.filter { c -> c.isDigit() }.take(5)
+                        },
+                        keyboardType = KeyboardType.Number,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
+    }
+}
+
+/** Kartu perangkat terdeteksi / status pencarian HP target lewat
+ *  mDNS, dekat langkah dan tombol. Menampilkan IP + port pairing +
+ *  port connect + waktu deteksi supaya user bisa mencocokkan dengan
+ *  layar HP satunya dan melihat deteksinya segar atau basi. */
+@Composable
+private fun AdbDiscoveryStatus(
+    pairing: DiscoveredAdbService?,
+    connect: DiscoveredAdbService?,
+    manualOpen: Boolean,
+    stalePairingPort: Int?,
+) {
+    val timeFormat = remember {
+        SimpleDateFormat("HH.mm.ss", Locale("id", "ID"))
+    }
+    val text: String
+    val color: Color
+    when {
+        pairing != null -> {
+            val connectPart = if (connect != null &&
+                sameAdbHost(connect.host, pairing.host)
+            ) {
+                "Port connect: ${connect.port}"
+            } else {
+                "Port connect: belum ketemu, dicari terus"
+            }
+            val detectedPart = if (pairing.detectedAtMs > 0) {
+                "\nTerdeteksi pukul " +
+                    timeFormat.format(Date(pairing.detectedAtMs)) +
+                    " — cocokkan alamat dan port ini dengan layar " +
+                    "HP satunya."
+            } else {
+                ""
+            }
+            text = "HP terdeteksi: ${pairing.host}" +
+                "\nPort pairing: ${pairing.port} • $connectPart" +
+                detectedPart
+            color = Lime
+        }
+        stalePairingPort != null -> {
+            text = "Dialog pairing di HP satunya tertutup atau " +
+                "portnya berubah — deteksi lama (port " +
+                "$stalePairingPort) sudah basi dan tidak dipakai. " +
+                "Buka lagi dialog \"Pair device with pairing code\" " +
+                "di HP itu; tombol Pair & Sambung aktif lagi " +
+                "sesudah deteksi segar ketemu."
+            color = WarningYellow
+        }
+        connect != null -> {
+            text = "HP ketemu di jaringan: ${connect.host} " +
+                "(port connect ${connect.port}). Tinggal buka dialog " +
+                "\"Pair device with pairing code\" di HP itu supaya " +
+                "bisa pairing."
+            color = Lime
+        }
+        manualOpen -> {
+            text = "Deteksi otomatis belum menemukan HP satunya. " +
+                "Isi manual di bawah, atau buka dialog pairing di HP " +
+                "itu dan tunggu sebentar."
+            color = WarningYellow
+        }
+        else -> {
+            text = "Mencari HP satunya di WiFi ini... Buka dialog " +
+                "\"Pair device with pairing code\" di HP itu. Kalau " +
+                "tidak ketemu juga, pakai Isi manual di bawah."
+            color = TextMuted
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(SurfaceVariant, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Text(text, color = color, fontSize = 12.sp)
     }
 }
 
@@ -1651,7 +2115,6 @@ private fun AdbDeviceRow(
     busy: Boolean,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
-    onFillForm: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1682,24 +2145,22 @@ private fun AdbDeviceRow(
             }
         }
         Spacer(Modifier.width(8.dp))
-        when {
-            device.connected -> TextButton(
-                onClick = onDisconnect,
-                enabled = !busy,
-            ) {
+        if (device.connected) {
+            TextButton(onClick = onDisconnect, enabled = !busy) {
                 Text("Putus", color = ErrorRed, fontSize = 13.sp)
             }
-            device.connectPort > 0 -> TextButton(
-                onClick = onConnect,
-                enabled = !busy,
-            ) {
-                Text("Sambung", color = Lime, fontSize = 13.sp)
-            }
-            else -> TextButton(
-                onClick = onFillForm,
-                enabled = !busy,
-            ) {
-                Text("Isi form", color = Lime, fontSize = 13.sp)
+        } else {
+            // Selalu "Sambung", termasuk yang sudah pair tapi port
+            // connect belum diketahui: klik-nya membuka jalan yang
+            // jelas (connect langsung bila port ketemu, atau form
+            // manual terisi host + arahan satu field).
+            TextButton(onClick = onConnect, enabled = !busy) {
+                Text(
+                    "Sambung",
+                    color = Lime,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                )
             }
         }
     }

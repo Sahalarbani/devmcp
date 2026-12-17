@@ -7,6 +7,7 @@ core-ktx = "1.17.0"
 lifecycle = "2.9.4"
 coroutines = "1.10.2"
 libadb = "3.1.1"
+junit = "4.13.2"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "core-ktx" }
@@ -19,6 +20,7 @@ androidx-compose-material-icons-core = { module = "androidx.compose.material:mat
 androidx-lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 libadb-android = { module = "com.github.MuntashirAkon:libadb-android", version.ref = "libadb" }
+junit = { module = "junit:junit", version.ref = "junit" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

@@ -13,8 +13,8 @@ android {
         applicationId = "com.arbdevai.devmcp"
         minSdk = 29
         targetSdk = 34
-        versionCode = 19
-        versionName = "0.6.0"
+        versionCode = 20
+        versionName = "0.6.1"
 
         // Hanya arm64-v8a: binary cloudflared yang dibundel arm64,
         // HP target (Redmi 9C) arm64.
@@ -124,4 +124,7 @@ dependencies {
     implementation(files("libs/spongycastle-core-1.58.0.0.jar"))
     implementation(files("libs/spongycastle-prov-1.58.0.0.jar"))
     implementation(files("libs/spongycastle-bcpkix-jdk15on-1.58.0.0.jar"))
+
+    // Unit test logika murni alur ADB (pemilihan port anti-basi).
+    testImplementation(libs.junit)
 }

@@ -2,6 +2,71 @@
 
 ## Status
 
+- v0.6.1 (vc20): form ADB wireless satu tombol "Pair & Sambung"
+  (user 2026-12-17: "form lu bikin bingung" — kejadian nyata form
+  lama v0.4.0-v0.6.0 menampilkan 4 field + dua port + dua tombol
+  Pair/Sambung sekaligus; pairing HP tamu 192.168.1.5 sukses dan
+  port connect sudah terisi manual, tapi connect tidak pernah
+  terjadi karena urutan langkah tidak jelas, pemilik HP pulang
+  sebelum terhubung). Sekarang core/AdbDiscovery.kt mendeteksi HP
+  target otomatis lewat mDNS NsdManager: _adb-tls-pairing._tcp
+  (hanya selama dialog pairing terbuka) DAN _adb-tls-connect._tcp
+  (selama Wireless debugging nyala) — adaptasi
+  PairingDiscovery/ConnectDiscovery DrxTool yang terbukti, plus
+  multicast lock selama discovery (izin
+  CHANGE_WIFI_MULTICAST_STATE) supaya paket mDNS tidak dibuang ROM
+  saat WiFi hemat daya. Discovery hanya jalan selama kartu ADB di
+  Pengaturan tampil (DisposableEffect start/stop). UI: langkah
+  1-2-3 eksplisit, kotak status pencarian (HP ketemu + alamat +
+  port pairing/connect, atau panduan membuka dialog), user hanya
+  ketik kode 6 digit, satu tombol besar Pair & Sambung menjalankan
+  pairing lalu langsung connect memakai port connect berlapis
+  (discovery host yang sama -> field manual -> tersimpan; bila
+  belum ketemu tunggu discovery maks 8 detik sebelum menyerah;
+  port host lain tidak pernah dipakai). Pesan hasil dekat tombol
+  dan menyebut langkah yang gagal (pairing vs sambung). Field
+  manual (host, port pairing, port connect) disembunyikan di balik
+  "Isi manual" buka-tutup, ter-prefill dari discovery bila kosong
+  tanpa menimpa ketikan user. Connect gagal sesudah pairing sukses
+  = tombol berubah "Coba sambung lagi" (retry connect saja, trust
+  sudah tersimpan, tidak pairing ulang) + form manual terbuka
+  terisi host/port untuk dibetulkan. Daftar perangkat: tombol
+  selalu "Sambung" untuk yang belum terhubung (termasuk entri lama
+  sudah-pair-belum-connect seperti 192.168.1.5) — connect langsung
+  bila port diketahui dari discovery/tersimpan, atau membuka form
+  manual terisi host + arahan mengisi satu field port connect lalu
+  Coba sambung lagi; status perangkat berubah dari "sudah pair,
+  isi port connect" menjadi "sudah pair, belum terhubung — tap
+  Sambung" (juga terlihat di adb_devices). Anti port basi dari
+  data log DrxTool kejadian yang sama (discovery di sana bekerja:
+  connect 192.168.1.5:35263 + pairing 35971 ketemu, tetapi tombol
+  Pair tetap memakai 36235 lama dan ECONNREFUSED tiga kali
+  sementara port pairing berganti 35403 lalu 42847; fallback
+  loopback 127.0.0.1 untuk host remote ikut refused): deteksi
+  segar selalu menimpa field host/port pairing + port connect dan
+  target tombol (chooseAdbPairingTarget di AdbDiscovery.kt,
+  manual hanya bila discovery kosong), kartu deteksi menampilkan
+  IP + port pairing + port connect + pukul deteksi untuk
+  dicocokkan user, onServiceLost menandai port lama basi
+  (isStaleAdbPairingPort) + membersihkan kode sesi lama +
+  menonaktifkan Pair & Sambung sampai deteksi segar atau field
+  diganti port dialog baru, port berubah saat kode sudah diketik
+  memunculkan pengingat kode mungkin ikut ganti, tidak ada
+  fallback loopback untuk host remote, ECONNREFUSED pada
+  pair/connect diterjemahkan AdbWirelessManager menjadi bahasa
+  manusia + langkah berikutnya (buka lagi dialog/tunggu deteksi
+  segar/ketik kode baru; nyalakan Wireless debugging/cocokkan
+  port connect). Unit test logika murni
+  app/src/test/.../AdbDiscoveryTest.kt (8 tes, termasuk skenario
+  36235 basi vs 42847 segar) jalan di CI sebelum build APK
+  (testDebugUnitTest, JUnit 4.13.2). Kode pairing tetap
+  tidak disimpan/dibersihkan sesudah percobaan. Jumlah tool tetap
+  35, tidak ada perubahan tool MCP; catatan form/versi diperbarui
+  di CONNECTOR.md repo devmcp-skill dalam rilis yang sama. Belum
+  terbukti di HP: discovery menemukan HP asli, pair+auto-connect
+  satu tombol, fallback manual, retry sambung, tombol Sambung
+  entri lama (HP target untuk tes tidak ada, pemiliknya pulang).
+
 - v0.6.0 (vc19): panel arahan overlay (desain final disetujui user
   2026-12-16, untuk memandu user di aplikasi lain mis. Roblox
   Studio Lite). Tool baru `overlay` (total 35 tool): show
