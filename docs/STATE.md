@@ -59,7 +59,22 @@
   port connect). Unit test logika murni
   app/src/test/.../AdbDiscoveryTest.kt (8 tes, termasuk skenario
   36235 basi vs 42847 segar) jalan di CI sebelum build APK
-  (testDebugUnitTest, JUnit 4.13.2). Kode pairing tetap
+  (testDebugUnitTest, JUnit 4.13.2). Logging peristiwa ADB
+  (core/AdbLog.kt, syarat tambahan user dari log DevMCP kejadian
+  yang sama: log UI lama hanya menangkap start server/tunnel +
+  exec agen, aksi ADB dari UI tidak tercatat sama sekali):
+  discovery mulai/ditemukan/hilang/gagal (D/Pairing,
+  D/ConnectDisc), Pair & Sambung ditekan + sumber port, pairing
+  sukses/gagal + alasan terjemahan, connect/retry/auto-connect
+  ditekan + sukses/gagal + alasan, port pairing berubah, pair
+  dibatalkan karena port basi, port connect tidak ketemu,
+  disconnect (I/ADB, E/ADB) — satu baris ringkas pola DrxTool ke
+  log UI + commands.log lewat CommandLog.logNote yang sama
+  (attach di service saat Start, fallback folder kerja bila form
+  dipakai sebelum Start; hasil pair/connect dari tool MCP
+  adb_pair/adb_connect ikut tercatat karena logging di
+  AdbWirelessManager). Kode 6 digit dan token tidak pernah
+  dicatat. Kode pairing tetap
   tidak disimpan/dibersihkan sesudah percobaan. Jumlah tool tetap
   35, tidak ada perubahan tool MCP; catatan form/versi diperbarui
   di CONNECTOR.md repo devmcp-skill dalam rilis yang sama. Belum

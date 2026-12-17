@@ -131,6 +131,7 @@ object AdbWirelessManager {
         synchronized(recordsLock) {
             if (loaded && appContext != null) return
             appContext = context.applicationContext
+            AdbLog.attachFallback(context.applicationContext)
             settings = Settings(context.applicationContext)
             installConscryptProvider()
             loadRecordsLocked()
@@ -187,6 +188,7 @@ object AdbWirelessManager {
                             "tetap terbuka."
                     )
                 }
+                AdbLog.i("ADB", "Pairing berhasil: $host:$port")
                 updateRecord(host) {
                     it.copy(
                         pairingPort = port,
@@ -196,6 +198,7 @@ object AdbWirelessManager {
                     )
                 }
             } catch (e: AdbWirelessException) {
+                AdbLog.e("ADB", "Pairing gagal: $host:$port — ${e.message}")
                 markError(host, e.message)
                 throw e
             } catch (t: Throwable) {
@@ -218,6 +221,7 @@ object AdbWirelessManager {
                         "pairing tetap terbuka, dan kedua HP di " +
                         "jaringan yang sama."
                 }
+                AdbLog.e("ADB", "Pairing gagal: $host:$port — $msg")
                 markError(host, msg)
                 throw AdbWirelessException(msg)
             }
@@ -260,6 +264,7 @@ object AdbWirelessManager {
                             "bukan port pairing)."
                     )
                 }
+                AdbLog.i("ADB", "Connect berhasil: $host:$port")
                 updateRecord(host) {
                     it.copy(
                         connectPort = port,
@@ -269,6 +274,7 @@ object AdbWirelessManager {
                     )
                 }
             } catch (e: AdbWirelessException) {
+                AdbLog.e("ADB", "Connect gagal: $host:$port — ${e.message}")
                 markError(host, e.message)
                 throw e
             } catch (t: Throwable) {
@@ -285,6 +291,7 @@ object AdbWirelessManager {
                         ". Pastikan sudah pair, Wireless debugging " +
                         "aktif, dan kedua HP di jaringan yang sama."
                 }
+                AdbLog.e("ADB", "Connect gagal: $host:$port — $msg")
                 markError(host, msg)
                 throw AdbWirelessException(msg)
             }
@@ -325,6 +332,9 @@ object AdbWirelessManager {
                     it.copy(connected = false, lastError = null)
                 }
                 done += target.serial
+            }
+            if (done.isNotEmpty()) {
+                AdbLog.i("ADB", "Disconnect: ${done.joinToString(", ")}")
             }
             done
         }

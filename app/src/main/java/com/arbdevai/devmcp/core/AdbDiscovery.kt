@@ -43,7 +43,12 @@ data class DiscoveredAdbService(
  * Discovery hanya jalan selama form ADB tampil di layar
  * (start/stop dari DisposableEffect), bukan background permanen.
  */
-class AdbServiceDiscovery(context: Context, private val serviceType: String) {
+class AdbServiceDiscovery(
+    context: Context,
+    private val serviceType: String,
+    /** Tag log pola DrxTool: "Pairing" atau "ConnectDisc". */
+    private val logTag: String,
+) {
     private val appContext = context.applicationContext
     private val nsdManager =
         appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
@@ -65,6 +70,7 @@ class AdbServiceDiscovery(context: Context, private val serviceType: String) {
         override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
             // Resolve bisa gagal sesaat (layanan baru muncul); discovery
             // tetap jalan dan layanan yang sama akan ditemukan lagi.
+            AdbLog.d(logTag, "Resolve gagal (kode $errorCode), discovery lanjut")
         }
 
         override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
@@ -72,10 +78,19 @@ class AdbServiceDiscovery(context: Context, private val serviceType: String) {
             val host = serviceInfo.host?.hostAddress
             val port = serviceInfo.port
             if (host != null && port > 0) {
+                val previous = _discovered.value
                 _discovered.value = DiscoveredAdbService(
                     host, port, System.currentTimeMillis()
                 )
                 discoveredServiceName = serviceInfo.serviceName
+                // Hanya catat perubahan nyata, resolve berulang
+                // layanan yang sama tidak membanjiri log.
+                if (previous?.host != host || previous.port != port) {
+                    AdbLog.d(
+                        logTag,
+                        "Layanan ditemukan: $host:$port",
+                    )
+                }
             }
         }
     }
@@ -96,8 +111,14 @@ class AdbServiceDiscovery(context: Context, private val serviceType: String) {
             // ditampilkan — layanan lain yang masih ter-resolve tetap
             // berlaku.
             if (serviceInfo.serviceName == discoveredServiceName) {
+                val lost = _discovered.value
                 _discovered.value = null
                 discoveredServiceName = null
+                AdbLog.d(
+                    logTag,
+                    "Layanan hilang: ${lost?.host}:${lost?.port} " +
+                        "(dialog tertutup/port berubah)",
+                )
             }
         }
 
@@ -107,6 +128,7 @@ class AdbServiceDiscovery(context: Context, private val serviceType: String) {
 
         override fun onStartDiscoveryFailed(type: String, errorCode: Int) {
             discovering = false
+            AdbLog.e(logTag, "Discovery gagal dimulai (kode $errorCode)")
         }
 
         override fun onStopDiscoveryFailed(type: String, errorCode: Int) {
@@ -133,9 +155,11 @@ class AdbServiceDiscovery(context: Context, private val serviceType: String) {
                 NsdManager.PROTOCOL_DNS_SD,
                 discoveryListener,
             )
-        } catch (_: Exception) {
+            AdbLog.d(logTag, "Mencari layanan $serviceType...")
+        } catch (e: Exception) {
             discovering = false
             releaseMulticastLock()
+            AdbLog.e(logTag, "Discovery gagal: ${e.message}")
         }
     }
 

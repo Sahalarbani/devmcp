@@ -92,4 +92,7 @@ dibuka ulang — log DrxTool membuktikan port basi menyebabkan
 ECONNREFUSED berulang), deteksi hilang menandai basi dan
 menonaktifkan tombol sampai segar lagi, tanpa fallback loopback
 untuk host remote, error koneksi ditolak diterjemahkan ke langkah
-berikutnya. Jumlah tool tetap 35.
+berikutnya. Semua peristiwa ADB (discovery, pair, connect,
+retry, gagal + alasan) tercatat satu baris pola DrxTool
+(D/Pairing, D/ConnectDisc, I/ADB, E/ADB) ke log UI +
+commands.log, tanpa kode pairing/token. Jumlah tool tetap 35.

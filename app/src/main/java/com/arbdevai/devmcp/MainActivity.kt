@@ -92,6 +92,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.arbdevai.devmcp.core.AdbDevice
+import com.arbdevai.devmcp.core.AdbLog
 import com.arbdevai.devmcp.core.AdbServiceDiscovery
 import com.arbdevai.devmcp.core.AdbWirelessManager
 import com.arbdevai.devmcp.core.DiscoveredAdbService
@@ -1504,10 +1505,10 @@ private fun AdbWirelessCard() {
 
     // Discovery mDNS hanya selama kartu ini tampil di layar.
     val pairingDiscovery = remember(context) {
-        AdbServiceDiscovery(context, "_adb-tls-pairing._tcp")
+        AdbServiceDiscovery(context, "_adb-tls-pairing._tcp", "Pairing")
     }
     val connectDiscovery = remember(context) {
-        AdbServiceDiscovery(context, "_adb-tls-connect._tcp")
+        AdbServiceDiscovery(context, "_adb-tls-connect._tcp", "ConnectDisc")
     }
     val discoveredPairing by pairingDiscovery.discovered
         .collectAsStateWithLifecycle()
@@ -1577,6 +1578,11 @@ private fun AdbWirelessCard() {
                         !sameAdbHost(previous.host, found.host)) &&
                     pairingCode.isNotEmpty()
                 ) {
+                    AdbLog.i(
+                        "ADB",
+                        "Port pairing berubah ${previous.port} -> " +
+                            "${found.port}, kode mungkin ikut ganti",
+                    )
                     showMessage(
                         "Port pairing berubah jadi ${found.port} " +
                             "(dialog di HP satunya dibuka ulang). Kode " +
@@ -1630,7 +1636,11 @@ private fun AdbWirelessCard() {
 
     /** Sambungkan ke host yang sudah paired; dipakai tombol
      *  "Coba sambung lagi" dan tombol Sambung di daftar perangkat. */
-    fun connectPaired(targetHost: String, nearDevices: Boolean) {
+    fun connectPaired(
+        targetHost: String,
+        nearDevices: Boolean,
+        retry: Boolean = false,
+    ) {
         if (busy) return
         val port = knownConnectPort(targetHost)
         if (port == null) {
@@ -1652,6 +1662,11 @@ private fun AdbWirelessCard() {
             return
         }
         busy = true
+        AdbLog.i(
+            "ADB",
+            (if (retry) "Retry connect" else "Connect") +
+                " ditekan: $targetHost:$port",
+        )
         showMessage(
             "Menyambungkan ke $targetHost:$port...",
             error = false,
@@ -1704,6 +1719,11 @@ private fun AdbWirelessCard() {
         if (!target.fromDiscovery &&
             isStaleAdbPairingPort(target.port, stalePairingPort)
         ) {
+            AdbLog.e(
+                "ADB",
+                "Pair dibatalkan: port pairing ${target.port} basi " +
+                    "(deteksi hilang), menunggu deteksi segar",
+            )
             showMessage(
                 "Port pairing ${target.port} sudah basi — dialog " +
                     "pairing di HP satunya tertutup atau portnya " +
@@ -1718,6 +1738,17 @@ private fun AdbWirelessCard() {
         val targetPairingPort = target.port
         val code = pairingCode
         busy = true
+        // Kode 6 digit tidak pernah dicatat, hanya tujuan + sumber
+        // port (deteksi segar vs manual).
+        AdbLog.i(
+            "ADB",
+            "Pair & Sambung ditekan: $targetHost:$targetPairingPort (" +
+                (if (target.fromDiscovery) {
+                    "deteksi otomatis"
+                } else {
+                    "isi manual"
+                }) + ")",
+        )
         showMessage(
             "Pairing ke $targetHost:$targetPairingPort...",
             error = false,
@@ -1754,6 +1785,12 @@ private fun AdbWirelessCard() {
                     port = found?.port ?: knownConnectPort(targetHost)
                 }
                 if (port == null) {
+                    AdbLog.e(
+                        "ADB",
+                        "Port connect $targetHost tidak ketemu " +
+                            "otomatis sesudah pairing, menunggu isi " +
+                            "manual lalu retry connect",
+                    )
                     retryHost = targetHost
                     manualOpen = true
                     host = targetHost
@@ -1768,6 +1805,10 @@ private fun AdbWirelessCard() {
                     )
                     return@launch
                 }
+                AdbLog.i(
+                    "ADB",
+                    "Auto-connect sesudah pairing: $targetHost:$port",
+                )
                 showMessage(
                     "Pairing berhasil. Menyambungkan ke " +
                         "$targetHost:$port...",
@@ -1939,7 +1980,7 @@ private fun AdbWirelessCard() {
                 onClick = {
                     val retry = retryHost
                     if (retry != null) {
-                        connectPaired(retry, false)
+                        connectPaired(retry, false, retry = true)
                     } else {
                         pairAndConnect()
                     }

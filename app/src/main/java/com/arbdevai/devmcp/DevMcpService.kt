@@ -18,6 +18,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import com.arbdevai.devmcp.core.AdbLog
 import com.arbdevai.devmcp.core.CommandLog
 import com.arbdevai.devmcp.core.CrashReporter
 import com.arbdevai.devmcp.core.JobManager
@@ -219,6 +220,9 @@ class DevMcpService : Service() {
                 reportNewCrashes(baseDir)
                 val commandLog = CommandLog(baseDir)
                 commandLog.ensureExists()
+                // Peristiwa ADB wireless masuk commands.log + log UI
+                // yang sama (v0.6.1).
+                AdbLog.attach(commandLog)
                 val shell = RootShell(cacheDir, baseDir)
                 val jobs = JobManager(cacheDir, commandLog)
                 val tools = Tools(applicationContext, baseDir, shell, jobs, commandLog, settings)
