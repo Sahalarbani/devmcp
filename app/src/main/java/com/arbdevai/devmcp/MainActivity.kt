@@ -13,6 +13,7 @@ import android.provider.DocumentsContract
 import android.provider.Settings as AndroidSettings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,12 +30,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -189,7 +193,18 @@ private fun DevMcpScreen() {
     val settings = remember { Settings(context) }
     val status by ServerState.status.collectAsStateWithLifecycle()
     val logLines by ServerState.logLines.collectAsStateWithLifecycle()
-    var tab by remember { mutableStateOf(Tab.DASHBOARD) }
+    // Navigasi v0.7.1: pager geser horizontal mengikuti jari antar
+    // tab (keluhan user "gestur navigasi buruk"); tap ikon bawah
+    // menganimasikan pager yang sama.
+    val pagerState = rememberPagerState(pageCount = { Tab.entries.size })
+    val navScope = rememberCoroutineScope()
+    val tab = Tab.entries[pagerState.currentPage]
+    fun goToTab(target: Tab) {
+        navScope.launch { pagerState.animateScrollToPage(target.ordinal) }
+    }
+    // Back dari tab mana pun kembali ke Dashboard dulu; dari
+    // Dashboard back keluar app seperti biasa.
+    BackHandler(enabled = tab != Tab.DASHBOARD) { goToTab(Tab.DASHBOARD) }
 
     // Badge error tab Log (v0.3.2): penanda merah bila ada baris
     // error baru sejak tab Log terakhir dibuka. Nilai awal = errorSeq
@@ -336,8 +351,12 @@ private fun DevMcpScreen() {
                 Spacer(Modifier.height(12.dp))
             }
 
-            Box(modifier = Modifier.weight(1f)) {
-                when (tab) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.weight(1f),
+                beyondViewportPageCount = 1,
+            ) { page ->
+                when (Tab.entries[page]) {
                     Tab.DASHBOARD -> com.arbdevai.devmcp.ui.DashboardTab(
                         status = status,
                         readOnly = readOnly,
@@ -345,7 +364,7 @@ private fun DevMcpScreen() {
                         logErrorBadge = logErrorBadge,
                         onStart = { onStart() },
                         onStop = { DevMcpService.stop(context) },
-                        onOpenLog = { tab = Tab.LOG },
+                        onOpenLog = { goToTab(Tab.LOG) },
                     )
                     Tab.STATISTIK -> com.arbdevai.devmcp.ui.StatistikTab(
                         status = status,
@@ -455,14 +474,15 @@ private fun DevMcpScreen() {
                 }
             }
 
-            TabBar(tab, logErrorBadge) { tab = it }
+            TabBar(tab, logErrorBadge) { goToTab(it) }
         }
     }
 }
 
 @Composable
 private fun TabBar(current: Tab, logErrorBadge: Boolean, onSelect: (Tab) -> Unit) {
-    Column {
+    // Inset gesture bar sistem + target sentuh besar (v0.7.1).
+    Column(modifier = Modifier.navigationBarsPadding()) {
         HorizontalDivider(color = DividerColor)
         Row(modifier = Modifier.fillMaxWidth()) {
             Tab.entries.forEach { item ->
@@ -472,7 +492,7 @@ private fun TabBar(current: Tab, logErrorBadge: Boolean, onSelect: (Tab) -> Unit
                     modifier = Modifier
                         .weight(1f)
                         .clickable { onSelect(item) }
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
@@ -481,7 +501,7 @@ private fun TabBar(current: Tab, logErrorBadge: Boolean, onSelect: (Tab) -> Unit
                             painter = painterResource(item.iconRes),
                             contentDescription = item.label,
                             tint = color,
-                            modifier = Modifier.size(23.dp),
+                            modifier = Modifier.size(26.dp),
                         )
                         if (item == Tab.LOG && logErrorBadge) {
                             Box(

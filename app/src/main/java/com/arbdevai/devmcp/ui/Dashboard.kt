@@ -419,7 +419,7 @@ fun DashboardTab(
                     modifier = Modifier.padding(vertical = 18.dp),
                 )
             } else {
-                AreaChart2(
+                AreaChartVico(
                     down = downSeries,
                     up = upSeries,
                     downColor = Palette.Blue,
@@ -840,7 +840,7 @@ private fun GaugeCard(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(value, color = Palette.TextMuted, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Sparkline(
+                SparklineVico(
                     values = history,
                     color = color,
                     modifier = Modifier

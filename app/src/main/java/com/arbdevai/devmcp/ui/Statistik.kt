@@ -161,7 +161,7 @@ fun StatistikTab(
                     modifier = Modifier.padding(vertical = 14.dp),
                 )
             } else {
-                BarChart(
+                BarChartVico(
                     values = callsSeries,
                     color = Palette.Purple,
                     modifier = Modifier

@@ -108,6 +108,8 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.core)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.kotlinx.coroutines.android)
+    // Chart library Vico dari Maven Central (v0.7.1, permintaan user).
+    implementation(libs.vico.compose.m3)
 
     // ADB wireless ke HP lain (v0.4.0), pendekatan terbukti DrxTool:
     // libadb-android 3.1.1 (TLS + SPAKE2) dari JitPack. Conscrypt

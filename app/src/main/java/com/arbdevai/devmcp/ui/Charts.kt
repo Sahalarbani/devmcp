@@ -49,7 +49,7 @@ fun RingGauge(
     )
     Box(modifier = modifier.size(76.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
-            val stroke = 9.dp.toPx()
+            val stroke = 11.dp.toPx()
             val inset = stroke / 2
             val arcSize = Size(size.width - stroke, size.height - stroke)
             drawArc(
@@ -62,6 +62,16 @@ fun RingGauge(
                 style = Stroke(width = stroke, cap = StrokeCap.Round),
             )
             if (animated > 0f) {
+                // Glow lembut di belakang arc aktif.
+                drawArc(
+                    color = color.copy(alpha = 0.22f),
+                    startAngle = -90f,
+                    sweepAngle = 360f * animated,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = stroke * 1.9f, cap = StrokeCap.Round),
+                )
                 drawArc(
                     brush = Brush.sweepGradient(
                         listOf(color.copy(alpha = 0.55f), color),
@@ -81,12 +91,12 @@ fun RingGauge(
                 painter = painterResource(iconRes),
                 contentDescription = null,
                 tint = color,
-                modifier = Modifier.size(19.dp),
+                modifier = Modifier.size(22.dp),
             )
             Text(
                 centerText,
                 color = Color(0xFFEEF0FF),
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
             )
         }
