@@ -2,6 +2,20 @@
 
 ## Status
 
+- v0.7.3 (vc25): transisi halaman diperbaiki (screenshot user
+  v0.7.2: halaman sebelah bocor ngintip dari tepi kanan saat
+  geser, animasi menyamping dinilai kuno). Penyebab dari code:
+  HorizontalPager memang menampilkan halaman tetangga selama
+  geser, diperparah efek parallax translationX 36dp + scale
+  mengecil yang membuka celah tepi, beyondViewportPageCount=1
+  ikut men-compose tetangga. Sekarang pager dibuang: satu
+  halaman tampil penuh ter-clip (clipToBounds), transisi
+  fade-through (keluar fade+scale 0,98, masuk fade+scale dari
+  0,96 spring damping 0,86), geser horizontal tetap memicu
+  pindah tab dengan ambang 72dp, tap navbar + back ke Dashboard
+  transisi sama, indikator pill navbar meluncur spring sinkron.
+  Alpha/scale saja, ringan Helio G35. Nol regresi gestur
+  back/predictive/saklar ADB/fungsi/setting.
 - v0.7.2 (vc24): poles tiga keluhan user dari screenshot v0.7.1
   ("udah bagus tapi card lu jelek ada garis hijau dan navbar lu
   kuno dan animasi perpindahan halaman kaku kurang smooth").

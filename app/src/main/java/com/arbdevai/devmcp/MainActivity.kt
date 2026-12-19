@@ -41,10 +41,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.PagerDefaults
-import androidx.compose.foundation.pager.PagerState
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -207,23 +214,11 @@ private fun DevMcpScreen() {
     val settings = remember { Settings(context) }
     val status by ServerState.status.collectAsStateWithLifecycle()
     val logLines by ServerState.logLines.collectAsStateWithLifecycle()
-    // Navigasi v0.7.1: pager geser horizontal mengikuti jari antar
-    // tab (keluhan user "gestur navigasi buruk"); tap ikon bawah
-    // menganimasikan pager yang sama.
-    val pagerState = rememberPagerState(pageCount = { Tab.entries.size })
-    val navScope = rememberCoroutineScope()
-    val tab = Tab.entries[pagerState.currentPage]
-    fun goToTab(target: Tab) {
-        navScope.launch {
-            pagerState.animateScrollToPage(
-                target.ordinal,
-                animationSpec = spring(
-                    dampingRatio = 0.86f,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
-            )
-        }
-    }
+    // Navigasi v0.7.3: SATU halaman tampil penuh, transisi
+    // fade-through modern. Pager lama membocorkan halaman tetangga
+    // di tepi saat geser (screenshot user) dan terasa kuno.
+    var tab by remember { mutableStateOf(Tab.DASHBOARD) }
+    fun goToTab(target: Tab) { tab = target }
     // Back dari tab mana pun kembali ke Dashboard dulu; dari
     // Dashboard back keluar app seperti biasa.
     BackHandler(enabled = tab != Tab.DASHBOARD) { goToTab(Tab.DASHBOARD) }
@@ -373,35 +368,55 @@ private fun DevMcpScreen() {
                 Spacer(Modifier.height(12.dp))
             }
 
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.weight(1f),
-                beyondViewportPageCount = 1,
-                flingBehavior = PagerDefaults.flingBehavior(
-                    state = pagerState,
-                    snapAnimationSpec = spring(
-                        dampingRatio = 0.86f,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
-                ),
-            ) { page ->
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clipToBounds()
+                    .pointerInput(tab) {
+                        var dragTotal = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { dragTotal = 0f },
+                            onDragEnd = {
+                                val threshold = 72.dp.toPx()
+                                when {
+                                    dragTotal < -threshold &&
+                                        tab.ordinal < Tab.entries.lastIndex ->
+                                        goToTab(Tab.entries[tab.ordinal + 1])
+                                    dragTotal > threshold && tab.ordinal > 0 ->
+                                        goToTab(Tab.entries[tab.ordinal - 1])
+                                }
+                                dragTotal = 0f
+                            },
+                            onDragCancel = { dragTotal = 0f },
+                        ) { _, dragAmount -> dragTotal += dragAmount }
+                    },
+            ) {
+              AnimatedContent(
+                targetState = tab,
+                transitionSpec = {
+                    (fadeIn(animationSpec = tween(220)) +
+                        scaleIn(
+                            initialScale = 0.96f,
+                            animationSpec = spring(
+                                dampingRatio = 0.86f,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                        )) togetherWith
+                        (fadeOut(animationSpec = tween(160)) +
+                            scaleOut(
+                                targetScale = 0.98f,
+                                animationSpec = tween(160),
+                            ))
+                },
+                label = "tabFadeThrough",
+              ) { currentTab ->
               Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer {
-                        // Efek halaman smooth v0.7.2: fade + scale
-                        // ringan + parallax, transform/alpha saja.
-                        val offset = (pagerState.currentPage - page) +
-                            pagerState.currentPageOffsetFraction
-                        val distance = kotlin.math.abs(offset).coerceIn(0f, 1f)
-                        alpha = 1f - 0.35f * distance
-                        val scale = 1f - 0.045f * distance
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = offset * 36.dp.toPx()
-                    },
+                    .clipToBounds(),
               ) {
-                when (Tab.entries[page]) {
+                when (currentTab) {
                     Tab.DASHBOARD -> com.arbdevai.devmcp.ui.DashboardTab(
                         status = status,
                         readOnly = readOnly,
@@ -518,21 +533,21 @@ private fun DevMcpScreen() {
                     )
                 }
               }
+              }
             }
-            TabBar(pagerState, logErrorBadge) { goToTab(it) }
+            TabBar(tab, logErrorBadge) { goToTab(it) }
         }
     }
 }
 
 @Composable
 private fun TabBar(
-    pagerState: PagerState,
+    tab: Tab,
     logErrorBadge: Boolean,
     onSelect: (Tab) -> Unit,
 ) {
-    // Navbar floating pill modern v0.7.2 (keluhan user: kuno).
-    // Indikator pill ungu bergerak mengikuti posisi pager persis,
-    // termasuk saat jari menggeser setengah halaman.
+    // Navbar floating pill modern v0.7.2; indikator v0.7.3
+    // meluncur spring ke tab tujuan sinkron transisi fade-through.
     val palette = com.arbdevai.devmcp.ui.Palette
     Box(
         modifier = Modifier
@@ -573,14 +588,22 @@ private fun TabBar(
         ) {
             val itemWidth = maxWidth / Tab.entries.size
             val density = LocalDensity.current
+            val indicatorPosition by animateFloatAsState(
+                targetValue = tab.ordinal.toFloat(),
+                animationSpec = spring(
+                    dampingRatio = 0.86f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                label = "navIndicator",
+            )
             // Indikator aktif yang meluncur mengikuti pager.
             Box(
                 modifier = Modifier
                     .offset {
-                        val position = pagerState.currentPage +
-                            pagerState.currentPageOffsetFraction
                         IntOffset(
-                            x = with(density) { (itemWidth * position).roundToPx() },
+                            x = with(density) {
+                                (itemWidth * indicatorPosition).roundToPx()
+                            },
                             y = 0,
                         )
                     }
@@ -596,8 +619,7 @@ private fun TabBar(
             Row(modifier = Modifier.fillMaxSize()) {
                 Tab.entries.forEachIndexed { index, item ->
                     val distance = kotlin.math.abs(
-                        (pagerState.currentPage +
-                            pagerState.currentPageOffsetFraction) - index
+                        indicatorPosition - index
                     ).coerceIn(0f, 1f)
                     val active = distance < 0.5f
                     Column(
@@ -1599,7 +1621,7 @@ private fun AdbWirelessCard() {
         .collectAsStateWithLifecycle()
     // Saklar eksplisit user (keputusan 2026-12-20): discovery
     // TIDAK jalan otomatis. Akar spam log sebelumnya: pager
-    // beyondViewportPageCount=1 membuat kartu ini ter-compose
+    // pager lama membuat kartu ini ter-compose
     // walau tab Pengaturan belum terlihat, DisposableEffect lama
     // menyalakan mDNS berulang. Sekarang default mati tiap app
     // dibuka, hanya nyala saat user menekan saklar, mati saat
