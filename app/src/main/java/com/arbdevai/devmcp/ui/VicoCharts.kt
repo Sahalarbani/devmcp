@@ -5,6 +5,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import com.patrykandpatrick.vico.compose.cartesian.CartesianChartHost
 import com.patrykandpatrick.vico.core.cartesian.layer.ColumnCartesianLayer
@@ -55,12 +56,7 @@ fun AreaChartVico(
                         fill = LineCartesianLayer.LineFill.single(fill(downColor)),
                         areaFill = LineCartesianLayer.AreaFill.single(
                             fill(
-                                ShaderProvider.verticalGradient(
-                                    listOf(
-                                        downColor.copy(alpha = 0.38f),
-                                        downColor.copy(alpha = 0.02f),
-                                    )
-                                )
+                                ShaderProvider.verticalGradient(downColor.copy(alpha = 0.38f).toArgb(), downColor.copy(alpha = 0.02f).toArgb())
                             )
                         ),
                         stroke = LineCartesianLayer.LineStroke.Continuous(2.5f),
@@ -70,12 +66,7 @@ fun AreaChartVico(
                         fill = LineCartesianLayer.LineFill.single(fill(upColor)),
                         areaFill = LineCartesianLayer.AreaFill.single(
                             fill(
-                                ShaderProvider.verticalGradient(
-                                    listOf(
-                                        upColor.copy(alpha = 0.34f),
-                                        upColor.copy(alpha = 0.02f),
-                                    )
-                                )
+                                ShaderProvider.verticalGradient(upColor.copy(alpha = 0.34f).toArgb(), upColor.copy(alpha = 0.02f).toArgb())
                             )
                         ),
                         stroke = LineCartesianLayer.LineStroke.Continuous(2.5f),
@@ -116,12 +107,7 @@ fun SparklineVico(
                         ),
                         areaFill = LineCartesianLayer.AreaFill.single(
                             fill(
-                                ShaderProvider.verticalGradient(
-                                    listOf(
-                                        color.copy(alpha = 0.32f),
-                                        Color.Transparent,
-                                    )
-                                )
+                                ShaderProvider.verticalGradient(color.copy(alpha = 0.32f).toArgb(), Color.Transparent.toArgb())
                             )
                         ),
                         stroke = LineCartesianLayer.LineStroke.Continuous(2f),
@@ -157,9 +143,7 @@ fun BarChartVico(
                 columnProvider = ColumnCartesianLayer.ColumnProvider.series(
                     rememberLineComponent(
                         fill = fill(
-                            ShaderProvider.verticalGradient(
-                                listOf(color, color.copy(alpha = 0.45f))
-                            )
+                            ShaderProvider.verticalGradient(color.toArgb(), color.copy(alpha = 0.45f).toArgb())
                         ),
                         thickness = 10.dp,
                     )
