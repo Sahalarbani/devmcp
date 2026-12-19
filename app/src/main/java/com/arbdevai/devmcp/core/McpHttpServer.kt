@@ -354,6 +354,7 @@ class McpHttpServer(
                         if (n < 0) break
                         out.write(buffer, 0, n)
                         sent += n
+                        StatsStore.addBytes(download = true, count = n.toLong())
                         remaining -= n
                     }
                 }
@@ -363,6 +364,10 @@ class McpHttpServer(
             tools.logNote(
                 "transfer download selesai: ${file.absolutePath} " +
                     "$sent byte dalam ${"%.1f".format(seconds)} detik"
+            )
+            StatsStore.recordTransfer(
+                file.name, download = true, bytes = sent,
+                durationMs = System.currentTimeMillis() - started,
             )
         } catch (e: Exception) {
             tools.logNote(
@@ -457,6 +462,7 @@ class McpHttpServer(
                     if (n < 0) break
                     raf.write(buffer, 0, n)
                     written += n
+                    StatsStore.addBytes(download = false, count = n.toLong())
                     remaining -= n
                 }
             }
@@ -476,6 +482,10 @@ class McpHttpServer(
         tools.logNote(
             "transfer upload selesai: ${file.absolutePath} " +
                 "$written byte dalam ${"%.1f".format(seconds)} detik"
+        )
+        StatsStore.recordTransfer(
+            file.name, download = false, bytes = written,
+            durationMs = System.currentTimeMillis() - started,
         )
         if (written < contentLength) {
             sendJson(

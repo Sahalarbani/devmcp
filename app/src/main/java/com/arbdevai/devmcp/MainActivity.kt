@@ -121,27 +121,31 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// Palet mockup redesain v0.3.0: dark OLED + volt lime, kartu #141414.
-private val Lime = Color(0xFFC6F135)
-private val BgBlack = Color(0xFF000000)
-private val Surface = Color(0xFF141414)
-private val SurfaceVariant = Color(0xFF1E1E1E)
-private val Border = Color(0xFF262626)
-private val DividerColor = Color(0xFF1E1E1E)
-private val TextMain = Color(0xFFEEEEEE)
-private val TextMuted = Color(0xFF9A9A9A)
-private val ErrorRed = Color(0xFFFF5C5C)
-private val WarningYellow = Color(0xFFFFC94D)
-private val CommandCyan = Color(0xFF7DD3FC)
-private val LogDim = Color(0xFF777777)
-private val LogTimestamp = Color(0xFF555555)
-private val LogInfo = Color(0xFFBBBBBB)
-private val LogBoxBg = Color(0xFF0A0A0A)
+// Palet v0.7.0 dari referensi dashboard user: navy-ungu gelap.
+// Nama token lama dipertahankan supaya layar lama ikut bergaya baru;
+// nilai persis di ui/Theme.kt Palette.
+private val Lime = com.arbdevai.devmcp.ui.Palette.Purple
+private val BgBlack = com.arbdevai.devmcp.ui.Palette.BgBottom
+private val Surface = com.arbdevai.devmcp.ui.Palette.CardBottom
+private val SurfaceVariant = Color(0xFF1D1960)
+private val Border = com.arbdevai.devmcp.ui.Palette.CardBorder
+private val DividerColor = com.arbdevai.devmcp.ui.Palette.Divider
+private val TextMain = com.arbdevai.devmcp.ui.Palette.TextMain
+private val TextMuted = com.arbdevai.devmcp.ui.Palette.TextMuted
+private val ErrorRed = com.arbdevai.devmcp.ui.Palette.Red
+private val WarningYellow = com.arbdevai.devmcp.ui.Palette.Yellow
+private val CommandCyan = com.arbdevai.devmcp.ui.Palette.Blue
+private val LogDim = com.arbdevai.devmcp.ui.Palette.TextDim
+private val LogTimestamp = Color(0xFF6E69A8)
+private val LogInfo = Color(0xFFCFCCF2)
+private val LogBoxBg = com.arbdevai.devmcp.ui.Palette.LogBg
+private val SuccessGreen = com.arbdevai.devmcp.ui.Palette.Green
 
 private enum class Tab(val label: String, val iconRes: Int) {
-    SERVER("Server", R.drawable.ic_tab_server),
-    LOG("Log", R.drawable.ic_tab_log),
-    SETTINGS("Pengaturan", R.drawable.ic_tab_settings),
+    DASHBOARD("Dashboard", R.drawable.ic_nav_dashboard),
+    STATISTIK("Statistik", R.drawable.ic_nav_stats),
+    LOG("Log", R.drawable.ic_nav_log),
+    SETTINGS("Pengaturan", R.drawable.ic_nav_settings),
 }
 
 private enum class LogFilter(val label: String) {
@@ -161,7 +165,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = Lime,
-                    onPrimary = Color.Black,
+                    onPrimary = Color.White,
                     background = BgBlack,
                     onBackground = TextMain,
                     surface = Surface,
@@ -184,7 +188,7 @@ private fun DevMcpScreen() {
     val settings = remember { Settings(context) }
     val status by ServerState.status.collectAsStateWithLifecycle()
     val logLines by ServerState.logLines.collectAsStateWithLifecycle()
-    var tab by remember { mutableStateOf(Tab.SERVER) }
+    var tab by remember { mutableStateOf(Tab.DASHBOARD) }
 
     // Badge error tab Log (v0.3.2): penanda merah bila ada baris
     // error baru sejak tab Log terakhir dibuka. Nilai awal = errorSeq
@@ -296,44 +300,58 @@ private fun DevMcpScreen() {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(com.arbdevai.devmcp.ui.Palette.bgBrush)
                 .padding(innerPadding)
                 .imePadding()
                 .padding(horizontal = 14.dp)
                 .padding(top = 12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "DevMCP",
-                    color = TextMain,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "v${BuildConfig.VERSION_NAME}",
-                    color = Color(0xFF888888),
-                    fontSize = 12.sp,
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    if (status.running) "JALAN" else "MATI",
-                    color = if (status.running) Lime else TextMuted,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                )
+            if (tab != Tab.DASHBOARD) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        tab.label,
+                        color = TextMain,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "DevMCP v${BuildConfig.VERSION_NAME}",
+                        color = LogDim,
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        if (status.running) "● JALAN" else "○ MATI",
+                        color = if (status.running) SuccessGreen else TextMuted,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
             }
-            Spacer(Modifier.height(12.dp))
 
             Box(modifier = Modifier.weight(1f)) {
                 when (tab) {
-                    Tab.SERVER -> ServerTab(
+                    Tab.DASHBOARD -> com.arbdevai.devmcp.ui.DashboardTab(
                         status = status,
                         readOnly = readOnly,
+                        overlayGranted = overlayGranted,
+                        logErrorBadge = logErrorBadge,
                         onStart = { onStart() },
                         onStop = { DevMcpService.stop(context) },
+                        onOpenLog = { tab = Tab.LOG },
+                    )
+                    Tab.STATISTIK -> StatistikTab(
+                        status = status,
+                        readOnly = readOnly,
+                        allowExec = allowExec,
+                        allowInput = allowInput,
+                        allowInstall = allowInstall,
+                        allowAdb = allowAdb,
                     )
                     Tab.LOG -> LogTab(logLines, status.workDirPath)
                     Tab.SETTINGS -> SettingsTab(
@@ -443,11 +461,11 @@ private fun DevMcpScreen() {
 @Composable
 private fun TabBar(current: Tab, logErrorBadge: Boolean, onSelect: (Tab) -> Unit) {
     Column {
-        HorizontalDivider(color = Color(0xFF222222))
+        HorizontalDivider(color = DividerColor)
         Row(modifier = Modifier.fillMaxWidth()) {
             Tab.entries.forEach { item ->
                 val active = item == current
-                val color = if (active) Lime else Color(0xFF888888)
+                val color = if (active) Lime else LogDim
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -461,216 +479,69 @@ private fun TabBar(current: Tab, logErrorBadge: Boolean, onSelect: (Tab) -> Unit
                             painter = painterResource(item.iconRes),
                             contentDescription = item.label,
                             tint = color,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(23.dp),
                         )
                         if (item == Tab.LOG && logErrorBadge) {
-                            // Titik merah: ada error baru di log sejak
-                            // tab Log terakhir dibuka.
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .size(9.dp)
-                                    .background(ErrorRed, RoundedCornerShape(50)),
+                                    .background(
+                                        com.arbdevai.devmcp.ui.Palette.Pink,
+                                        RoundedCornerShape(50),
+                                    ),
                             )
                         }
                     }
-                    Text(item.label, color = color, fontSize = 12.sp)
+                    Text(
+                        item.label,
+                        color = color,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(26.dp)
+                            .height(3.dp)
+                            .background(
+                                if (active) Lime else Color.Transparent,
+                                RoundedCornerShape(999.dp),
+                            ),
+                    )
                 }
             }
         }
     }
 }
 
-/** Tab Server: kartu status + tombol Start/Stop saja (mockup). */
+
+/** Tab Statistik (diisi lengkap Bagian 2): ringkasan + job. */
 @Composable
-private fun ServerTab(
+private fun StatistikTab(
     status: com.arbdevai.devmcp.core.ServerStatus,
     readOnly: Boolean,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
+    allowExec: Boolean,
+    allowInput: Boolean,
+    allowInstall: Boolean,
+    allowAdb: Boolean,
 ) {
-    val context = LocalContext.current
     Column(
         modifier = Modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        if (readOnly) {
-            // Badge jelas supaya user tidak lupa mode read-only aktif:
-            // agen hanya bisa membaca, tool pengubah keadaan ditolak.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF2A2107), RoundedCornerShape(14.dp))
-                    .border(1.dp, WarningYellow, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "READ-ONLY",
-                    color = WarningYellow,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    "Agen hanya bisa membaca; exec, tulis file, input, " +
-                        "dan install ditolak. Matikan di Pengaturan > Keamanan.",
-                    color = TextMain,
-                    fontSize = 12.sp,
-                )
-            }
-        }
-        StatusCard(status)
-        if (status.running) {
-            OutlinedButton(
-                onClick = onStop,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = ErrorRed),
-                border = androidx.compose.foundation.BorderStroke(1.5.dp, ErrorRed),
-            ) {
-                Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Stop", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            }
-        } else {
-            Button(
-                onClick = onStart,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Lime,
-                    contentColor = Color.Black,
-                ),
-            ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Start", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        status.lastError?.let { error ->
-            Text(error, color = ErrorRed, fontSize = 12.sp)
+        CardBox {
+            StatusRow("Perintah tool hari ini", status.toolCallsToday.toString())
+            StatusRow("Job background jalan", status.jobsRunning.toString())
+            StatusRow(
+                "Mode read-only",
+                if (readOnly) "aktif" else "mati",
+                if (readOnly) WarningYellow else TextMain,
+            )
         }
         if (status.jobs.isNotEmpty()) {
             JobsCard(status)
         }
-        Text(
-            "Token dan pengaturan lain ada di tab Pengaturan.",
-            color = LogDim,
-            fontSize = 12.sp,
-            modifier = Modifier.align(Alignment.CenterHorizontally),
-        )
         Spacer(Modifier.height(6.dp))
-    }
-}
-
-@Composable
-private fun StatusCard(status: com.arbdevai.devmcp.core.ServerStatus) {
-    val context = LocalContext.current
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(status.running) {
-        while (status.running) {
-            nowMs = System.currentTimeMillis()
-            delay(1000)
-        }
-    }
-    val uptime = if (status.running && status.startedAtMs > 0) {
-        formatUptime(nowMs - status.startedAtMs)
-    } else {
-        "-"
-    }
-    val protocolLabel =
-        com.arbdevai.devmcp.core.Settings.tunnelProtocolLabel(status.tunnelProtocol)
-    val tunnelText = when (status.tunnelState) {
-        TunnelState.TERSAMBUNG ->
-            "tersambung (${status.tunnelConnections} koneksi, $protocolLabel)"
-        TunnelState.MENYAMBUNG -> "menyambung... ($protocolLabel)"
-        TunnelState.ERROR -> "error"
-        TunnelState.MATI -> "mati"
-    }
-    val tunnelColor = when (status.tunnelState) {
-        TunnelState.TERSAMBUNG -> Lime
-        TunnelState.ERROR -> ErrorRed
-        else -> TextMain
-    }
-    val rootText = when (status.rootOk) {
-        true -> "terdeteksi"
-        false -> "ditolak"
-        null -> "belum dicek"
-    }
-    CardBox {
-        StatusRow(
-            "Server MCP",
-            if (status.running) "jalan di 127.0.0.1:${status.port}" else "mati",
-        )
-        StatusRow("Umur proses", uptime)
-        StatusRow("Tunnel", tunnelText, tunnelColor)
-        StatusRow(
-            "Root",
-            rootText,
-            if (status.rootOk == false) ErrorRed else TextMain,
-        )
-        StatusRow("Job background", status.jobsRunning.toString())
-        val batteryText = status.batteryLevel?.let { level ->
-            "$level%" + when {
-                status.batteryWarning -> " (tidak dicas) - rendah"
-                status.batteryCharging -> " (dicas)"
-                else -> " (tidak dicas)"
-            }
-        } ?: "-"
-        StatusRow(
-            "Baterai",
-            batteryText,
-            if (status.batteryWarning) WarningYellow else TextMain,
-        )
-        // Statistik ringkas (v0.3.4): perintah hari ini, uptime
-        // tunnel, job jalan — sebaris kecil di bawah kartu status.
-        val tunnelUptime = if (status.tunnelConnectedSinceMs > 0) {
-            formatUptime(nowMs - status.tunnelConnectedSinceMs)
-        } else {
-            "-"
-        }
-        Text(
-            "Hari ini ${status.toolCallsToday} perintah tool - " +
-                "tunnel nyambung $tunnelUptime - " +
-                "${status.jobsRunning} job jalan",
-            color = TextMuted,
-            fontSize = 12.sp,
-            modifier = Modifier.padding(vertical = 10.dp),
-        )
-        HorizontalDivider(color = DividerColor)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Folder kerja", color = TextMuted, fontSize = 14.sp)
-            Spacer(Modifier.weight(1f))
-            Text(
-                status.workDirPath.ifEmpty { DevMcpService.WORK_DIR_PATH },
-                color = TextMain,
-                fontSize = 14.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.width(12.dp))
-            Text(
-                "Buka folder",
-                color = Lime,
-                fontSize = 14.sp,
-                modifier = Modifier.clickable {
-                    openWorkFolder(
-                        context,
-                        status.workDirPath.ifEmpty { DevMcpService.WORK_DIR_PATH },
-                    )
-                },
-            )
-        }
     }
 }
 
@@ -742,8 +613,11 @@ private fun CardBox(content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Surface, RoundedCornerShape(16.dp))
-            .border(1.dp, Border, RoundedCornerShape(16.dp))
+            .background(
+                com.arbdevai.devmcp.ui.Palette.cardBrush,
+                RoundedCornerShape(20.dp),
+            )
+            .border(1.dp, Border, RoundedCornerShape(20.dp))
             .padding(horizontal = 14.dp),
     ) {
         content()
@@ -754,7 +628,7 @@ private fun CardBox(content: @Composable () -> Unit) {
 private fun SectionLabel(text: String) {
     Text(
         text.uppercase(),
-        color = Color(0xFF8A8A8A),
+        color = LogDim,
         fontSize = 11.sp,
         fontWeight = FontWeight.Medium,
         letterSpacing = 1.sp,
@@ -825,7 +699,7 @@ private fun LogTab(logLines: List<String>, workDirPath: String) {
                     ) {
                         Text(
                             item.label,
-                            color = if (active) Color.Black else Color(0xFFBBBBBB),
+                            color = if (active) Color.White else TextMuted,
                             fontSize = 12.sp,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
                         )
@@ -952,7 +826,7 @@ private fun LogView(lines: List<String>, modifier: Modifier = Modifier) {
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         if (lines.isEmpty()) {
-            Text("Belum ada log. Tekan Start di tab Server.", color = TextMuted, fontSize = 11.sp)
+            Text("Belum ada log. Tekan Start server di Dashboard.", color = TextMuted, fontSize = 11.sp)
         } else {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 itemsIndexed(lines) { _, line ->
@@ -973,7 +847,7 @@ private fun coloredLogLine(line: String): AnnotatedString {
     val color = when (LogClassifier.classify(line)) {
         LogKind.ERROR -> ErrorRed
         LogKind.WARNING -> WarningYellow
-        LogKind.SUCCESS -> Lime
+        LogKind.SUCCESS -> SuccessGreen
         LogKind.COMMAND -> CommandCyan
         LogKind.CLOUDFLARED -> LogDim
         LogKind.INFO -> LogInfo

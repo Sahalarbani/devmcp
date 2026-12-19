@@ -28,6 +28,7 @@ import com.arbdevai.devmcp.core.RootShell
 import com.arbdevai.devmcp.core.SecretRedactor
 import com.arbdevai.devmcp.core.ServerState
 import com.arbdevai.devmcp.core.Settings
+import com.arbdevai.devmcp.core.StatsStore
 import com.arbdevai.devmcp.core.Tools
 import com.arbdevai.devmcp.core.TunnelManager
 import com.arbdevai.devmcp.core.TunnelState
@@ -260,6 +261,8 @@ class DevMcpService : Service() {
                 // Niat user: server jalan. Bila proses dibunuh sistem,
                 // service yang hidup lagi menyalakan ulang (v0.4.1).
                 settings.wasRunning = true
+                StatsStore.init(applicationContext)
+                StatsStore.startSampling()
                 ServerState.update {
                     it.copy(
                         running = true,
@@ -403,6 +406,7 @@ class DevMcpService : Service() {
     }
 
     private fun stopEverything(reason: String) {
+        StatsStore.stopSampling()
         autoStopRunnable?.let { mainHandler.removeCallbacks(it) }
         autoStopRunnable = null
         tunnelManager?.stop()

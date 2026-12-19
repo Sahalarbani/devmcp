@@ -561,8 +561,15 @@ class Tools(
         // gerbang keamanan: tetap perintah yang masuk.
         val count = settings.recordToolCall()
         ServerState.update { it.copy(toolCallsToday = count) }
-        checkAllowed(name, args)
-        return tool.handler(args)
+        return try {
+            checkAllowed(name, args)
+            val result = tool.handler(args)
+            StatsStore.recordTool(name, error = false)
+            result
+        } catch (e: Exception) {
+            StatsStore.recordTool(name, error = true)
+            throw e
+        }
     }
 
     /**
