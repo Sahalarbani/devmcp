@@ -18,7 +18,8 @@ import com.patrykandpatrick.vico.core.cartesian.data.lineSeries
 import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
 import com.patrykandpatrick.vico.compose.cartesian.rememberVicoScrollState
 import com.patrykandpatrick.vico.compose.cartesian.rememberVicoZoomState
-import com.patrykandpatrick.vico.core.common.Fill
+import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLine
+import com.patrykandpatrick.vico.compose.common.Fill
 import com.patrykandpatrick.vico.compose.common.component.rememberLineComponent
 
 /**
@@ -50,7 +51,7 @@ fun AreaChartVico(
         chart = rememberCartesianChart(
             rememberLineCartesianLayer(
                 lineProvider = LineCartesianLayer.LineProvider.series(
-                    LineCartesianLayer.rememberLine(
+                    rememberLine(
                         fill = LineCartesianLayer.LineFill.single(Fill(downColor)),
                         areaFill = LineCartesianLayer.AreaFill.single(
                             Fill(
@@ -62,10 +63,10 @@ fun AreaChartVico(
                                 )
                             )
                         ),
-                        stroke = LineCartesianLayer.LineStroke.Continuous(2.5.dp),
-                        interpolator = LineCartesianLayer.Interpolator.cubic(),
+                        stroke = LineCartesianLayer.LineStroke.Continuous(2.5f),
+                        pointConnector = LineCartesianLayer.PointConnector.cubic(),
                     ),
-                    LineCartesianLayer.rememberLine(
+                    rememberLine(
                         fill = LineCartesianLayer.LineFill.single(Fill(upColor)),
                         areaFill = LineCartesianLayer.AreaFill.single(
                             Fill(
@@ -77,8 +78,8 @@ fun AreaChartVico(
                                 )
                             )
                         ),
-                        stroke = LineCartesianLayer.LineStroke.Continuous(2.5.dp),
-                        interpolator = LineCartesianLayer.Interpolator.cubic(),
+                        stroke = LineCartesianLayer.LineStroke.Continuous(2.5f),
+                        pointConnector = LineCartesianLayer.PointConnector.cubic(),
                     ),
                 )
             ),
@@ -109,7 +110,7 @@ fun SparklineVico(
         chart = rememberCartesianChart(
             rememberLineCartesianLayer(
                 lineProvider = LineCartesianLayer.LineProvider.series(
-                    LineCartesianLayer.rememberLine(
+                    rememberLine(
                         fill = LineCartesianLayer.LineFill.single(
                             Fill(color.copy(alpha = if (values.size >= 2) 1f else 0.35f))
                         ),
@@ -123,8 +124,8 @@ fun SparklineVico(
                                 )
                             )
                         ),
-                        stroke = LineCartesianLayer.LineStroke.Continuous(2.dp),
-                        interpolator = LineCartesianLayer.Interpolator.cubic(),
+                        stroke = LineCartesianLayer.LineStroke.Continuous(2f),
+                        pointConnector = LineCartesianLayer.PointConnector.cubic(),
                     )
                 )
             ),
