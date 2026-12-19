@@ -19,7 +19,7 @@ import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
 import com.patrykandpatrick.vico.compose.cartesian.rememberVicoScrollState
 import com.patrykandpatrick.vico.compose.cartesian.rememberVicoZoomState
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLine
-import com.patrykandpatrick.vico.compose.common.Fill
+import com.patrykandpatrick.vico.compose.common.fill
 import com.patrykandpatrick.vico.compose.common.component.rememberLineComponent
 
 /**
@@ -51,10 +51,10 @@ fun AreaChartVico(
         chart = rememberCartesianChart(
             rememberLineCartesianLayer(
                 lineProvider = LineCartesianLayer.LineProvider.series(
-                    rememberLine(
-                        fill = LineCartesianLayer.LineFill.single(Fill(downColor)),
+                    LineCartesianLayer.rememberLine(
+                        fill = LineCartesianLayer.LineFill.single(fill(downColor)),
                         areaFill = LineCartesianLayer.AreaFill.single(
-                            Fill(
+                            fill(
                                 Brush.verticalGradient(
                                     listOf(
                                         downColor.copy(alpha = 0.38f),
@@ -66,10 +66,10 @@ fun AreaChartVico(
                         stroke = LineCartesianLayer.LineStroke.Continuous(2.5f),
                         pointConnector = LineCartesianLayer.PointConnector.cubic(),
                     ),
-                    rememberLine(
-                        fill = LineCartesianLayer.LineFill.single(Fill(upColor)),
+                    LineCartesianLayer.rememberLine(
+                        fill = LineCartesianLayer.LineFill.single(fill(upColor)),
                         areaFill = LineCartesianLayer.AreaFill.single(
-                            Fill(
+                            fill(
                                 Brush.verticalGradient(
                                     listOf(
                                         upColor.copy(alpha = 0.34f),
@@ -110,12 +110,12 @@ fun SparklineVico(
         chart = rememberCartesianChart(
             rememberLineCartesianLayer(
                 lineProvider = LineCartesianLayer.LineProvider.series(
-                    rememberLine(
+                    LineCartesianLayer.rememberLine(
                         fill = LineCartesianLayer.LineFill.single(
-                            Fill(color.copy(alpha = if (values.size >= 2) 1f else 0.35f))
+                            fill(color.copy(alpha = if (values.size >= 2) 1f else 0.35f))
                         ),
                         areaFill = LineCartesianLayer.AreaFill.single(
-                            Fill(
+                            fill(
                                 Brush.verticalGradient(
                                     listOf(
                                         color.copy(alpha = 0.32f),
@@ -156,7 +156,7 @@ fun BarChartVico(
             rememberColumnCartesianLayer(
                 columnProvider = ColumnCartesianLayer.ColumnProvider.series(
                     rememberLineComponent(
-                        fill = Fill(
+                        fill = fill(
                             Brush.verticalGradient(
                                 listOf(color, color.copy(alpha = 0.45f))
                             )
