@@ -11,6 +11,7 @@ import android.os.StatFs
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -173,24 +175,16 @@ fun DashboardTab(
     ) {
         // Header: logo + judul + aksi refresh/lonceng.
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
+            // Logo hasil generate (server 3D ungu di atas awan).
+            Image(
+                painter = painterResource(R.drawable.logo_server),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(50.dp)
+                    .size(52.dp)
                     .clip(RoundedCornerShape(15.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(Color(0xFF5B3DF5), Color(0xFF2A1A7A))
-                        )
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_server),
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(27.dp),
-                )
-            }
+                    .border(1.dp, Palette.CardBorder, RoundedCornerShape(15.dp)),
+            )
             Spacer(Modifier.width(11.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -688,18 +682,21 @@ private fun HeroCard(status: ServerStatus, uptimeTodayMs: Long, nowMs: Long) {
                         fontSize = 11.5.sp,
                     )
                 }
-                // Ilustrasi server vektor + centang hijau.
+                // Ilustrasi server 3D hasil generate + centang hijau.
                 Box(contentAlignment = Alignment.BottomEnd) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_server),
+                    Image(
+                        painter = painterResource(R.drawable.hero_server),
                         contentDescription = null,
-                        tint = Palette.Purple,
-                        modifier = Modifier.size(64.dp),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(112.dp)
+                            .clip(RoundedCornerShape(18.dp)),
                     )
                     if (connected) {
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
+                                .size(34.dp)
+                                .border(3.dp, Color(0xFF100E33), CircleShape)
                                 .background(Palette.Green, CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -738,12 +735,49 @@ private fun HeroCard(status: ServerStatus, uptimeTodayMs: Long, nowMs: Long) {
     }
 }
 
-private fun chipsetLabel(): String =
-    if (Build.VERSION.SDK_INT >= 31) {
-        Build.SOC_MODEL?.takeIf { it.isNotBlank() } ?: Build.HARDWARE
-    } else {
-        Build.HARDWARE
+/**
+ * Nama chipset manusiawi. SOC_MODEL di LineageOS Redmi 9C terbaca
+ * "unknown", jadi baca properti platform dan petakan; jangan
+ * pernah menampilkan "unknown" bila platform mentah tersedia.
+ */
+private fun chipsetLabel(): String {
+    fun prop(name: String): String = try {
+        val cls = Class.forName("android.os.SystemProperties")
+        (cls.getMethod("get", String::class.java, String::class.java)
+            .invoke(null, name, "") as? String)?.trim().orEmpty()
+    } catch (_: Exception) {
+        ""
     }
+    val candidates = listOf(
+        if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL.orEmpty() else "",
+        prop("ro.soc.model"),
+        prop("ro.board.platform"),
+        Build.HARDWARE.orEmpty(),
+        Build.BOARD.orEmpty(),
+    ).map { it.trim() }.filter {
+        it.isNotEmpty() && !it.equals("unknown", ignoreCase = true)
+    }
+    val raw = candidates.firstOrNull() ?: return "arm64"
+    val key = raw.lowercase().replace(" ", "").replace("-", "")
+    return when {
+        key.contains("mt6765") || key.contains("helio g35".replace(" ", "")) -> "Helio G35"
+        key.contains("mt6762") -> "Helio P22"
+        key.contains("mt6768") -> "Helio G85"
+        key.contains("mt6785") -> "Helio G90T"
+        key.contains("mt6833") -> "Dimensity 700"
+        key.contains("mt6877") -> "Dimensity 900"
+        key.contains("mt6893") -> "Dimensity 1200"
+        key.contains("sm6225") -> "Snapdragon 680"
+        key.contains("sm6125") -> "Snapdragon 665"
+        key.contains("sm8150") -> "Snapdragon 855"
+        key.contains("sm8250") -> "Snapdragon 865"
+        key.contains("sm8350") -> "Snapdragon 888"
+        key.contains("sm8450") -> "Snapdragon 8 Gen 1"
+        key.contains("sm8550") -> "Snapdragon 8 Gen 2"
+        key.contains("sm8650") -> "Snapdragon 8 Gen 3"
+        else -> raw
+    }
+}
 
 @Composable
 private fun MetaColumn(
@@ -805,7 +839,7 @@ private fun GaugeCard(
                     fontSize = 14.5.sp,
                     fontWeight = FontWeight.Bold,
                 )
-                Text(value, color = Palette.TextMuted, fontSize = 11.5.sp, lineHeight = 15.sp)
+                Text(value, color = Palette.TextMuted, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Sparkline(
                     values = history,
                     color = color,

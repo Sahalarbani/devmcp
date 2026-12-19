@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -41,6 +42,13 @@ object Palette {
 
     val bgBrush: Brush
         get() = Brush.verticalGradient(listOf(BgTop, BgBottom))
+
+    /** Glow ungu radial samar di latar atas (referensi). */
+    val glowBrush: Brush
+        get() = Brush.radialGradient(
+            colors = listOf(Color(0xFF3B1D8F).copy(alpha = 0.55f), Color.Transparent),
+            radius = 900f,
+        )
     val cardBrush: Brush
         get() = Brush.linearGradient(listOf(CardTop, CardBottom))
 }
@@ -54,6 +62,12 @@ fun DashCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .shadow(
+                elevation = 14.dp,
+                shape = RoundedCornerShape(20.dp),
+                ambientColor = Color(0xFF6D28FF).copy(alpha = 0.35f),
+                spotColor = Color(0xFF6D28FF).copy(alpha = 0.45f),
+            )
             .clip(RoundedCornerShape(20.dp))
             .background(Palette.cardBrush)
             .border(1.dp, Palette.CardBorder, RoundedCornerShape(20.dp))

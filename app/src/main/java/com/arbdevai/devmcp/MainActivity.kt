@@ -302,6 +302,7 @@ private fun DevMcpScreen() {
             modifier = Modifier
                 .fillMaxSize()
                 .background(com.arbdevai.devmcp.ui.Palette.bgBrush)
+                .background(com.arbdevai.devmcp.ui.Palette.glowBrush)
                 .padding(innerPadding)
                 .imePadding()
                 .padding(horizontal = 14.dp)
