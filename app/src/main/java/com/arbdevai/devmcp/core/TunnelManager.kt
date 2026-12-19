@@ -70,13 +70,29 @@ import java.util.concurrent.atomic.AtomicInteger
  * tempelan terpotong terlihat tanpa membocorkan token.
  */
 class TunnelManager(private val context: Context) {
+    /**
+     * Satu connector (replica) cloudflared (v0.6.2): proses, pid,
+     * hitungan koneksi, dan percobaan restart sendiri-sendiri.
+     * Jumlah replica dari Settings.tunnelReplicas (1-4, default 1 =
+     * perilaku lama persis). Total koneksi UI = jumlah semua replica.
+     */
+    private inner class Replica(val index: Int) {
+        val connections = AtomicInteger(0)
+        val restartAttempts = AtomicInteger(0)
+        @Volatile var process: Process? = null
+        @Volatile var pid: Long = -1
+        @Volatile var launchAtMs = 0L
+        @Volatile var lastConnectedAtMs = 0L
+        val label: String get() = if (replicas.size > 1) "#${index + 1}" else ""
+    }
+
     private val shouldRun = AtomicBoolean(false)
-    private val connections = AtomicInteger(0)
-    private val restartAttempts = AtomicInteger(0)
     @Volatile
-    private var process: Process? = null
+    private var replicas: List<Replica> = emptyList()
     @Volatile
-    private var cloudflaredPid: Long = -1
+    private var tokenFile: File? = null
+
+    private fun totalConnections(): Int = replicas.sumOf { it.connections.get() }
     @Volatile
     private var token: String = ""
     @Volatile
@@ -84,10 +100,6 @@ class TunnelManager(private val context: Context) {
     @Volatile
     private var tokenRejected = false
     // Watchdog + notifikasi (v0.3.4).
-    @Volatile
-    private var launchAtMs = 0L
-    @Volatile
-    private var lastConnectedAtMs = 0L
     @Volatile
     private var everConnected = false
     @Volatile
@@ -100,7 +112,6 @@ class TunnelManager(private val context: Context) {
         // dari tempelan kotor seperti perintah install utuh.
         token = TokenNormalizer.normalizeTunnelToken(tunnelToken)
         SecretRedactor.register(token)
-        restartAttempts.set(0)
         tokenRejected = false
         prepared = false
         if (!TokenNormalizer.isValidTunnelToken(token)) {
@@ -126,28 +137,38 @@ class TunnelManager(private val context: Context) {
         shouldRun.set(true)
         everConnected = false
         dropNotified = false
-        lastConnectedAtMs = System.currentTimeMillis()
+        tokenFile = null
+        replicas = (0 until settings.tunnelReplicas).map { Replica(it) }
         ServerState.log("token tunnel diterima: ${TokenNormalizer.mask(token)}")
-        launch()
+        if (replicas.size > 1) {
+            ServerState.log(
+                "tunnel memakai ${replicas.size} connector (replica) " +
+                    "dengan token yang sama"
+            )
+        }
+        replicas.forEach { launch(it) }
         Thread { watchdog() }
             .apply { isDaemon = true; name = "devmcp-tunnel-watchdog"; start() }
     }
 
     fun stop() {
         shouldRun.set(false)
-        val proc = process
-        process = null
-        connections.set(0)
-        if (cloudflaredPid > 0) {
-            ProcessTree.killTree(cloudflaredPid, force = false)
-            cloudflaredPid = -1
-        }
-        if (proc != null && proc.isAlive) {
-            proc.destroy()
-            if (!proc.waitFor(3, TimeUnit.SECONDS)) {
-                proc.destroyForcibly()
+        for (replica in replicas) {
+            val proc = replica.process
+            replica.process = null
+            replica.connections.set(0)
+            if (replica.pid > 0) {
+                ProcessTree.killTree(replica.pid, force = false)
+                replica.pid = -1
+            }
+            if (proc != null && proc.isAlive) {
+                proc.destroy()
+                if (!proc.waitFor(3, TimeUnit.SECONDS)) {
+                    proc.destroyForcibly()
+                }
             }
         }
+        replicas = emptyList()
         ServerState.update {
             it.copy(
                 tunnelState = TunnelState.MATI,
@@ -174,26 +195,28 @@ class TunnelManager(private val context: Context) {
                 return
             }
             if (!shouldRun.get() || tokenRejected) continue
-            val proc = process ?: continue
-            if (!proc.isAlive) continue
-            if (connections.get() > 0) {
-                lastConnectedAtMs = System.currentTimeMillis()
-                continue
+            for (replica in replicas) {
+                val proc = replica.process ?: continue
+                if (!proc.isAlive) continue
+                if (replica.connections.get() > 0) {
+                    replica.lastConnectedAtMs = System.currentTimeMillis()
+                    continue
+                }
+                val sinceMs = maxOf(replica.launchAtMs, replica.lastConnectedAtMs)
+                val silentMs = System.currentTimeMillis() - sinceMs
+                if (silentMs < WATCHDOG_GRACE_MS) continue
+                ServerState.log(
+                    "peringatan: watchdog tunnel${replica.label}, cloudflared hidup tapi " +
+                        "0 koneksi selama ${silentMs / 1000} detik, restart cloudflared"
+                )
+                // Beri proses baru masa tenggang penuh; watch() yang
+                // menangani restart + backoff + batas percobaan.
+                replica.lastConnectedAtMs = System.currentTimeMillis()
+                if (replica.pid > 0) {
+                    ProcessTree.killTree(replica.pid, force = false)
+                }
+                proc.destroy()
             }
-            val sinceMs = maxOf(launchAtMs, lastConnectedAtMs)
-            val silentMs = System.currentTimeMillis() - sinceMs
-            if (silentMs < WATCHDOG_GRACE_MS) continue
-            ServerState.log(
-                "peringatan: watchdog tunnel, cloudflared hidup tapi " +
-                    "0 koneksi selama ${silentMs / 1000} detik, restart cloudflared"
-            )
-            // Beri proses baru masa tenggang penuh; watch() yang
-            // menangani restart + backoff + batas percobaan.
-            lastConnectedAtMs = System.currentTimeMillis()
-            if (cloudflaredPid > 0) {
-                ProcessTree.killTree(cloudflaredPid, force = false)
-            }
-            proc.destroy()
         }
     }
 
@@ -235,7 +258,7 @@ class TunnelManager(private val context: Context) {
         }
     }
 
-    private fun launch() {
+    private fun launch(replica: Replica) {
         if (!shouldRun.get()) return
         val binary = File(context.applicationInfo.nativeLibraryDir, "libcloudflared.so")
         if (!binary.exists()) {
@@ -258,8 +281,10 @@ class TunnelManager(private val context: Context) {
             copyCaBundle()
         }
         val caFile = File(context.filesDir, "cacert.pem")
-        val tokenFile = writeTokenFile()
-        if (tokenFile == null) {
+        // File token ditulis sekali untuk semua replica (isi sama);
+        // menulis bersamaan dari beberapa launch bisa saling menimpa.
+        val tf = tokenFile ?: writeTokenFile().also { tokenFile = it }
+        if (tf == null) {
             ServerState.update {
                 it.copy(
                     tunnelState = TunnelState.ERROR,
@@ -267,7 +292,7 @@ class TunnelManager(private val context: Context) {
                         "Coba Stop lalu Start lagi."
                 )
             }
-            scheduleRestart()
+            scheduleRestart(replica)
             return
         }
         // Script persiapan + exec cloudflared dikirim lewat stdin su.
@@ -295,7 +320,7 @@ class TunnelManager(private val context: Context) {
             append(" tunnel --no-autoupdate --loglevel info --protocol ")
             append(protocol)
             append(" run --token-file ")
-            append(shellQuote(tokenFile.absolutePath)).append('\n')
+            append(shellQuote(tf.absolutePath)).append('\n')
         }
         val proc = try {
             ProcessBuilder("su")
@@ -309,7 +334,7 @@ class TunnelManager(private val context: Context) {
                 )
             }
             ServerState.log("tunnel GAGAL start su: ${e.message}")
-            scheduleRestart()
+            scheduleRestart(replica)
             return
         }
         try {
@@ -320,23 +345,29 @@ class TunnelManager(private val context: Context) {
         } catch (e: Exception) {
             ServerState.log("tunnel GAGAL kirim script ke su: ${e.message}")
         }
-        process = proc
-        cloudflaredPid = -1
-        connections.set(0)
-        launchAtMs = System.currentTimeMillis()
+        replica.process = proc
+        replica.pid = -1
+        replica.connections.set(0)
+        replica.launchAtMs = System.currentTimeMillis()
+        replica.lastConnectedAtMs = replica.launchAtMs
         ServerState.update {
             it.copy(
-                tunnelState = TunnelState.MENYAMBUNG,
-                tunnelConnections = 0,
+                tunnelState = if (totalConnections() > 0) {
+                    TunnelState.TERSAMBUNG
+                } else {
+                    TunnelState.MENYAMBUNG
+                },
+                tunnelConnections = totalConnections(),
                 tunnelProtocol = protocol,
             )
         }
         ServerState.log(
-            "tunnel menyambung (protokol ${Settings.tunnelProtocolLabel(protocol)})"
+            "tunnel${replica.label} menyambung " +
+                "(protokol ${Settings.tunnelProtocolLabel(protocol)})"
         )
-        Thread { readLog(proc) }
+        Thread { readLog(proc, replica) }
             .apply { isDaemon = true; name = "devmcp-tunnel-log"; start() }
-        Thread { watch(proc) }
+        Thread { watch(proc, replica) }
             .apply { isDaemon = true; name = "devmcp-tunnel-watch"; start() }
     }
 
@@ -422,12 +453,12 @@ class TunnelManager(private val context: Context) {
         }
     }
 
-    private fun readLog(proc: Process) {
+    private fun readLog(proc: Process, replica: Replica) {
         try {
             BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8)).use { reader ->
                 while (true) {
                     val line = reader.readLine() ?: break
-                    handleLogLine(line)
+                    handleLogLine(line, replica)
                 }
             }
         } catch (e: Exception) {
@@ -435,10 +466,10 @@ class TunnelManager(private val context: Context) {
         }
     }
 
-    private fun handleLogLine(line: String) {
+    private fun handleLogLine(line: String, replica: Replica) {
         val trimmed = line.trim()
         if (trimmed.startsWith("DEVMCP_CF_PID=")) {
-            cloudflaredPid = trimmed.removePrefix("DEVMCP_CF_PID=").trim().toLongOrNull() ?: -1
+            replica.pid = trimmed.removePrefix("DEVMCP_CF_PID=").trim().toLongOrNull() ?: -1
             return
         }
         if (trimmed.isEmpty()) return
@@ -448,7 +479,7 @@ class TunnelManager(private val context: Context) {
         }
         // Semua baris diteruskan apa adanya; bug v0.1.0 tidak terlihat
         // penyebabnya karena baris fatal ikut terfilter di sini.
-        ServerState.log("cloudflared: ${trimmed.take(400)}")
+        ServerState.log("cloudflared${replica.label}: ${trimmed.take(400)}")
         when {
             line.contains("Provided Tunnel token is not valid") -> {
                 // Format lolos validasi lokal tapi token ditolak
@@ -470,9 +501,10 @@ class TunnelManager(private val context: Context) {
                 ServerState.log("tunnel GAGAL: $message")
             }
             line.contains("Registered tunnel connection") -> {
-                val count = connections.incrementAndGet()
-                restartAttempts.set(0)
-                lastConnectedAtMs = System.currentTimeMillis()
+                replica.connections.incrementAndGet()
+                val count = totalConnections()
+                replica.restartAttempts.set(0)
+                replica.lastConnectedAtMs = System.currentTimeMillis()
                 // Protokol sebenarnya dari cloudflared (protocol=quic
                 // / protocol=http2 di baris Registered): tab Server
                 // menampilkan ini, bukan hanya setting — mode
@@ -492,7 +524,7 @@ class TunnelManager(private val context: Context) {
                         },
                     )
                 }
-                ServerState.log("tunnel tersambung ($count koneksi)")
+                ServerState.log("tunnel${replica.label} tersambung ($count koneksi total)")
                 if (dropNotified) {
                     dropNotified = false
                     notifyTunnel(true, "Tunnel tersambung kembali ($count koneksi).")
@@ -500,7 +532,8 @@ class TunnelManager(private val context: Context) {
                 everConnected = true
             }
             line.contains("Connection terminated") -> {
-                val count = connections.updateAndGet { maxOf(0, it - 1) }
+                replica.connections.updateAndGet { maxOf(0, it - 1) }
+                val count = totalConnections()
                 if (shouldRun.get()) {
                     ServerState.update {
                         it.copy(
@@ -519,24 +552,32 @@ class TunnelManager(private val context: Context) {
                         )
                     }
                 }
-                ServerState.log("tunnel koneksi putus (sisa $count)")
+                ServerState.log("tunnel${replica.label} koneksi putus (sisa $count total)")
             }
         }
     }
 
-    private fun watch(proc: Process) {
+    private fun watch(proc: Process, replica: Replica) {
         val exitCode = try {
             proc.waitFor()
         } catch (e: Exception) {
             -1
         }
-        if (process === proc) process = null
-        cloudflaredPid = -1
-        connections.set(0)
+        if (replica.process === proc) replica.process = null
+        replica.pid = -1
+        replica.connections.set(0)
         if (!shouldRun.get()) return
-        ServerState.log("tunnel proses berhenti (exit $exitCode)")
-        ServerState.update { it.copy(tunnelConnectedSinceMs = 0L) }
-        if (everConnected && !dropNotified && !tokenRejected) {
+        ServerState.log("tunnel${replica.label} proses berhenti (exit $exitCode)")
+        if (totalConnections() == 0) {
+            ServerState.update {
+                it.copy(tunnelConnectedSinceMs = 0L, tunnelConnections = 0)
+            }
+        } else {
+            ServerState.update { it.copy(tunnelConnections = totalConnections()) }
+        }
+        if (everConnected && !dropNotified && !tokenRejected &&
+            totalConnections() == 0
+        ) {
             dropNotified = true
             notifyTunnel(
                 false,
@@ -545,8 +586,18 @@ class TunnelManager(private val context: Context) {
         }
         if (tokenRejected) {
             // Token ditolak cloudflared: restart tidak akan mengubah
-            // hasil, berhenti di sini dengan ERROR yang sudah terpasang.
+            // hasil, berhenti di sini dengan ERROR yang sudah
+            // terpasang. Replica lain ikut dimatikan: token sama,
+            // hasil sama.
             shouldRun.set(false)
+            for (other in replicas) {
+                if (other !== replica) {
+                    if (other.pid > 0) {
+                        ProcessTree.killTree(other.pid, force = false)
+                    }
+                    other.process?.destroy()
+                }
+            }
             ServerState.update {
                 it.copy(tunnelState = TunnelState.ERROR, tunnelConnections = 0)
             }
@@ -556,30 +607,38 @@ class TunnelManager(private val context: Context) {
             )
             return
         }
-        ServerState.update {
-            it.copy(tunnelState = TunnelState.ERROR, tunnelConnections = 0)
+        if (totalConnections() == 0) {
+            ServerState.update {
+                it.copy(tunnelState = TunnelState.ERROR, tunnelConnections = 0)
+            }
         }
-        scheduleRestart()
+        scheduleRestart(replica)
     }
 
-    private fun scheduleRestart() {
+    private fun scheduleRestart(replica: Replica) {
         if (!shouldRun.get() || tokenRejected) return
-        val attempt = restartAttempts.incrementAndGet()
+        val attempt = replica.restartAttempts.incrementAndGet()
         if (attempt > MAX_RESTARTS) {
-            ServerState.update {
-                it.copy(
-                    tunnelState = TunnelState.ERROR,
-                    lastError = "cloudflared berhenti berulang kali ($MAX_RESTARTS percobaan). " +
-                        "Lihat baris cloudflared: di log untuk penyebabnya, " +
-                        "lalu Stop dan Start lagi."
-                )
+            if (totalConnections() == 0 &&
+                replicas.none { it.process?.isAlive == true }
+            ) {
+                ServerState.update {
+                    it.copy(
+                        tunnelState = TunnelState.ERROR,
+                        lastError = "cloudflared berhenti berulang kali ($MAX_RESTARTS percobaan). " +
+                            "Lihat baris cloudflared: di log untuk penyebabnya, " +
+                            "lalu Stop dan Start lagi."
+                    )
+                }
             }
-            ServerState.log("tunnel menyerah setelah $MAX_RESTARTS percobaan restart")
+            ServerState.log(
+                "tunnel${replica.label} menyerah setelah $MAX_RESTARTS percobaan restart"
+            )
             return
         }
         val delaySec = 5L * attempt
         ServerState.log(
-            "tunnel restart percobaan $attempt/$MAX_RESTARTS dalam $delaySec detik"
+            "tunnel${replica.label} restart percobaan $attempt/$MAX_RESTARTS dalam $delaySec detik"
         )
         Thread {
             try {
@@ -587,7 +646,7 @@ class TunnelManager(private val context: Context) {
             } catch (e: InterruptedException) {
                 return@Thread
             }
-            if (shouldRun.get() && process == null) launch()
+            if (shouldRun.get() && replica.process == null) launch(replica)
         }.apply { isDaemon = true; name = "devmcp-tunnel-restart"; start() }
     }
 

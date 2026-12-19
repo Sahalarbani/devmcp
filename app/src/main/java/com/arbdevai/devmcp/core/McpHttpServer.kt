@@ -16,6 +16,8 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.io.ByteArrayOutputStream
+import java.util.zip.GZIPOutputStream
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -545,7 +547,8 @@ class McpHttpServer(
             } else {
                 sendBytes(
                     socket, 200, "application/json",
-                    responses.toString().toByteArray(Charsets.UTF_8)
+                    responses.toString().toByteArray(Charsets.UTF_8),
+                    acceptGzip = acceptsGzip(headers),
                 )
             }
             return
@@ -563,7 +566,11 @@ class McpHttpServer(
             sendBytes(socket, 200, "text/event-stream", sse)
             return
         }
-        sendJson(socket, 200, response)
+        sendBytes(
+            socket, 200, "application/json",
+            response.toString().toByteArray(Charsets.UTF_8),
+            acceptGzip = acceptsGzip(headers),
+        )
     }
 
     private fun rpcError(id: Any, code: Int, message: String): JSONObject =
@@ -842,6 +849,9 @@ class McpHttpServer(
         return if (offset == length) data else data.copyOf(offset)
     }
 
+    private fun acceptsGzip(headers: Map<String, String>): Boolean =
+        headers["accept-encoding"]?.contains("gzip", ignoreCase = true) == true
+
     private fun sendJson(socket: Socket, status: Int, payload: JSONObject) {
         sendBytes(socket, status, "application/json", payload.toString().toByteArray(Charsets.UTF_8))
     }
@@ -882,8 +892,30 @@ class McpHttpServer(
         contentType: String,
         data: ByteArray,
         extraHeaders: Map<String, String> = emptyMap(),
+        acceptGzip: Boolean = false,
     ) {
-        val headBytes = headBytes(status, contentType, data.size.toLong(), extraHeaders)
+        // Gzip (v0.6.2) hanya untuk body teks besar >64 KB bila
+        // klien menawarkan Accept-Encoding: gzip: log/teks JSON
+        // memampat baik di tunnel sempit. Dipakai hanya bila hasil
+        // kompres benar-benar lebih kecil (base64 acak tidak
+        // memampat, CPU tidak dibuang percuma).
+        var body = data
+        var headersOut = extraHeaders
+        if (acceptGzip && data.size > GZIP_MIN_BYTES) {
+            try {
+                val compressed = ByteArrayOutputStream().use { baos ->
+                    GZIPOutputStream(baos).use { it.write(data) }
+                    baos.toByteArray()
+                }
+                if (compressed.size < data.size) {
+                    body = compressed
+                    headersOut = extraHeaders + ("Content-Encoding" to "gzip")
+                }
+            } catch (e: Exception) {
+                // kompres gagal: kirim apa adanya
+            }
+        }
+        val headBytes = headBytes(status, contentType, body.size.toLong(), headersOut)
         // Tulis lewat buffer 64 KB dan body per potong 32 KB sampai
         // habis, flush sebelum kembali (handle lalu shutdownOutput +
         // drain, lihat closeGracefully). Jalur lama menulis seluruh
@@ -897,9 +929,9 @@ class McpHttpServer(
             out.write(headBytes)
             written += headBytes.size
             var offset = 0
-            while (offset < data.size) {
-                val chunk = minOf(WRITE_CHUNK_BYTES, data.size - offset)
-                out.write(data, offset, chunk)
+            while (offset < body.size) {
+                val chunk = minOf(WRITE_CHUNK_BYTES, body.size - offset)
+                out.write(body, offset, chunk)
                 offset += chunk
                 written += chunk
             }
@@ -907,7 +939,7 @@ class McpHttpServer(
         } catch (e: Exception) {
             ServerState.log(
                 "peringatan: respons HTTP $status terpotong, terkirim " +
-                    "$written dari ${headBytes.size + data.size} byte: ${e.message}"
+                    "$written dari ${headBytes.size + body.size} byte: ${e.message}"
             )
             throw e
         }
@@ -922,6 +954,7 @@ class McpHttpServer(
         private const val WRITE_CHUNK_BYTES = 32 * 1024
         private const val STREAM_CHUNK_BYTES = 64 * 1024
         private const val STRUCTURED_CONTENT_MAX_CHARS = 64 * 1024
+        private const val GZIP_MIN_BYTES = 64 * 1024
         private const val DRAIN_TIMEOUT_MS = 1_500
         private const val DRAIN_MAX_BYTES = 256 * 1024
     }

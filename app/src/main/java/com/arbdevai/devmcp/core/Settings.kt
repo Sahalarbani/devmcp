@@ -133,6 +133,21 @@ class Settings(context: Context) {
             ).apply()
 
     /**
+     * Jumlah connector (replica) cloudflared (v0.6.2): 1-4 proses
+     * cloudflared terpisah dengan token tunnel yang sama — resmi
+     * didukung Cloudflare, tiap replica membuka 4 koneksi edge
+     * sendiri dan request paralel tersebar ke semua replica.
+     * Plafon satu koneksi tunnel terukur ~875 KB/s di kabel;
+     * replica jalan resmi melipatgandakannya. Default 1 (perilaku
+     * lama); berlaku saat Start berikutnya.
+     */
+    var tunnelReplicas: Int
+        get() = prefs.getInt(KEY_TUNNEL_REPLICAS, 1).coerceIn(1, MAX_TUNNEL_REPLICAS)
+        set(value) = prefs.edit()
+            .putInt(KEY_TUNNEL_REPLICAS, value.coerceIn(1, MAX_TUNNEL_REPLICAS))
+            .apply()
+
+    /**
      * Server sedang jalan menurut niat user (v0.4.1, auto-restart):
      * true sesudah Start berhasil, false sesudah Stop manual,
      * auto-stop, atau Start gagal. Bila service dibunuh sistem
@@ -209,7 +224,9 @@ class Settings(context: Context) {
         private const val KEY_ADB_DEVICES = "adb_devices_json"
         private const val KEY_TUNNEL_NOTIFICATIONS = "tunnel_notifications"
         private const val KEY_WAKE_LOCK = "wake_lock"
+        const val MAX_TUNNEL_REPLICAS = 4
         private const val KEY_TUNNEL_PROTOCOL = "tunnel_protocol"
+        private const val KEY_TUNNEL_REPLICAS = "tunnel_replicas"
         private const val KEY_WAS_RUNNING = "was_running"
         private const val KEY_TOOL_CALLS_DATE = "tool_calls_date"
         private const val KEY_TOOL_CALLS_COUNT = "tool_calls_count"

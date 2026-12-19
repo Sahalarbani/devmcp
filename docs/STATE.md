@@ -2,6 +2,54 @@
 
 ## Status
 
+- v0.6.2 (vc21): transfer file besar biner, target 1 GB+ (user
+  2026-12-20: "tunnel kita bisa kirim file 1GB atau lebih bisa
+  kenceng"; bukti ukur HTTP2 dini hari itu: MCP JSON 1 stream
+  ~46 KB/s, 4 paralel 188 KB/s, 8 paralel 324 KB/s plafon —
+  boros karena base64 +33% DAN payload diduplikasi di content +
+  structuredContent, chunk 128 KB = ~350 KB di kabel; internet HP
+  bukan bottleneck, upload terukur 1,57 MB/s). Endpoint baru di
+  server yang sama, auth Bearer token MCP yang sama (401 bila
+  salah): `GET /files/download?path=<path>` streaming biner murni
+  per potong 64 KB, dukung `Range: bytes=start-end` (206 +
+  Content-Range + Accept-Ranges; tanpa Range = 200 full; range
+  tidak valid = 416 + `Content-Range: bytes */<size>`; file tidak
+  ada = 404 JSON). `POST /files/upload?path=<path>&offset=<n>`
+  body biner mentah (wajib Content-Length, chunked tidak didukung)
+  ditulis streaming di offset itu, file dibuat bila belum ada,
+  truncate hanya bila offset=0 dan `truncate=1`; balas JSON kecil
+  {path, offset, bytes_written, total}; body terpotong = 400
+  dengan bytes_written; mode read-only MENOLAK upload 403 JSON,
+  download tetap boleh. Path relatif = folder kerja, absolut
+  diterima (sama seperti tool file). Body request endpoint ini
+  tidak dibuffer utuh; concurrency thread-per-koneksi pool yang
+  sama, 8 download paralel jalan bersamaan. Log ringkas
+  mulai/selesai/terputus + byte + durasi ke commands.log + log UI,
+  tanpa isi file, tidak per chunk. structuredContent tidak lagi
+  disertakan bila hasil tool JSON > 64 KB (content text tetap ada;
+  hasil kecil tidak berubah) — memangkas separuh kabel chunk dan
+  screencap inline. Contoh:
+  `curl -H "Authorization: Bearer <TOKEN_MCP>" -H "Range: bytes=0-1048575" "https://devbox.sahalarbani.my.id/files/download?path=film.mkv" -o part0`
+  dan
+  `curl -H "Authorization: Bearer <TOKEN_MCP>" --data-binary @film.mkv "https://devbox.sahalarbani.my.id/files/upload?path=film.mkv&offset=0&truncate=1"`.
+  Belum terbukti live: download range paralel 8 stream 10 MB hash
+  cocok, upload biner 10 MB hash cocok, read-only menolak upload,
+  chunk MCP 256 KB tidak terpotong lagi. Multi-connector
+  (replica) cloudflared 1-4 di Pengaturan > Perilaku (default 1 =
+  perilaku lama; tiap replica proses terpisah token sama, resmi
+  didukung Cloudflare, total koneksi UI = jumlah semua replica,
+  watchdog/restart/log per replica berlabel #n bila >1,
+  export/import ikut membawa tunnel_replicas, file export lama
+  tanpa field = 1). Gzip respons MCP teks >64 KB bila klien
+  mengirim Accept-Encoding: gzip dan hasil kompres lebih kecil.
+  Flag --retries/--grace-period TIDAK ditambah: posisi flag belum
+  terverifikasi dari help binary dan default cloudflared sudah
+  retries 5 — flag salah posisi pernah membunuh tunnel (v0.1.1).
+  Fakta riset: QUIC cloudflared jauh lebih lambat dari HTTP2
+  untuk bulk transfer (NewReno runtuh kena packet loss kecil;
+  HTTP2 memakai TCP BBR kernel) — user sudah di HTTP2,
+  pertahankan. Batas Cloudflare plan Free 100 MB per request
+  body, jadi chunk/range wajib untuk 1 GB.
 - v0.6.1 (vc20): form ADB wireless satu tombol "Pair & Sambung"
   (user 2026-12-17: "form lu bikin bingung" — kejadian nyata form
   lama v0.4.0-v0.6.0 menampilkan 4 field + dua port + dua tombol

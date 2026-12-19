@@ -24,6 +24,7 @@ object SettingsBackup {
         val tunnelNotifications: Boolean,
         val wakeLockEnabled: Boolean,
         val tunnelProtocol: String,
+        val tunnelReplicas: Int,
         val readOnly: Boolean,
         val allowExec: Boolean,
         val allowInput: Boolean,
@@ -40,6 +41,7 @@ object SettingsBackup {
         tunnelNotifications = settings.tunnelNotifications,
         wakeLockEnabled = settings.wakeLockEnabled,
         tunnelProtocol = settings.tunnelProtocol,
+        tunnelReplicas = settings.tunnelReplicas,
         readOnly = settings.readOnly,
         allowExec = settings.allowExec,
         allowInput = settings.allowInput,
@@ -59,6 +61,7 @@ object SettingsBackup {
             .put("tunnel_notifications", data.tunnelNotifications)
             .put("wake_lock", data.wakeLockEnabled)
             .put("tunnel_protocol", data.tunnelProtocol)
+            .put("tunnel_replicas", data.tunnelReplicas)
             .put("read_only", data.readOnly)
             .put("allow_exec", data.allowExec)
             .put("allow_input", data.allowInput)
@@ -135,6 +138,25 @@ object SettingsBackup {
             }
             return text
         }
+        // Connector tunnel (v0.6.2): file export lama tidak punya
+        // field ini -> 1. Di luar 1-4 = error.
+        fun tunnelReplicas(body: JSONObject): Int {
+            val value = body.opt("tunnel_replicas") ?: return 1
+            val number = when (value) {
+                is Int -> value
+                is Long -> value.toInt()
+                else -> throw IllegalArgumentException(
+                    "setting \"tunnel_replicas\" harus angka di file export."
+                )
+            }
+            if (number !in 1..Settings.MAX_TUNNEL_REPLICAS) {
+                throw IllegalArgumentException(
+                    "tunnel_replicas di file export di luar rentang " +
+                        "1-${Settings.MAX_TUNNEL_REPLICAS}: $number."
+                )
+            }
+            return number
+        }
         val port = int("port")
         if (port !in Settings.MIN_PORT..Settings.MAX_PORT) {
             throw IllegalArgumentException(
@@ -158,6 +180,7 @@ object SettingsBackup {
             tunnelNotifications = bool("tunnel_notifications"),
             wakeLockEnabled = bool("wake_lock"),
             tunnelProtocol = tunnelProtocol(body),
+            tunnelReplicas = tunnelReplicas(body),
             readOnly = bool("read_only"),
             allowExec = bool("allow_exec"),
             allowInput = bool("allow_input"),
@@ -176,6 +199,7 @@ object SettingsBackup {
         settings.tunnelNotifications = data.tunnelNotifications
         settings.wakeLockEnabled = data.wakeLockEnabled
         settings.tunnelProtocol = data.tunnelProtocol
+        settings.tunnelReplicas = data.tunnelReplicas
         settings.readOnly = data.readOnly
         settings.allowExec = data.allowExec
         settings.allowInput = data.allowInput
@@ -202,6 +226,7 @@ object SettingsBackup {
         add("Notifikasi tunnel", current.tunnelNotifications, incoming.tunnelNotifications, ::boolText)
         add("Jaga CPU tetap bangun", current.wakeLockEnabled, incoming.wakeLockEnabled, ::boolText)
         add("Protokol tunnel", current.tunnelProtocol, incoming.tunnelProtocol, Settings::tunnelProtocolLabel)
+        add("Connector tunnel", current.tunnelReplicas, incoming.tunnelReplicas)
         add("Mode read-only", current.readOnly, incoming.readOnly, ::boolText)
         add("Izinkan exec", current.allowExec, incoming.allowExec, ::boolText)
         add("Izinkan input & ui_tap", current.allowInput, incoming.allowInput, ::boolText)

@@ -213,6 +213,7 @@ private fun DevMcpScreen() {
     }
     var wakeLock by remember { mutableStateOf(settings.wakeLockEnabled) }
     var tunnelProtocol by remember { mutableStateOf(settings.tunnelProtocol) }
+    var tunnelReplicas by remember { mutableStateOf(settings.tunnelReplicas) }
 
     // Sesudah import pengaturan: baca ulang semua state UI dari
     // Settings supaya toggle/field langsung mencerminkan nilai baru.
@@ -230,6 +231,7 @@ private fun DevMcpScreen() {
         tunnelNotifications = settings.tunnelNotifications
         wakeLock = settings.wakeLockEnabled
         tunnelProtocol = settings.tunnelProtocol
+        tunnelReplicas = settings.tunnelReplicas
     }
 
     val notificationPermission = rememberLauncherForActivityResult(
@@ -422,6 +424,11 @@ private fun DevMcpScreen() {
                         onTunnelProtocolChange = { value ->
                             tunnelProtocol = value
                             settings.tunnelProtocol = value
+                        },
+                        tunnelReplicas = tunnelReplicas,
+                        onTunnelReplicasChange = { value ->
+                            tunnelReplicas = value
+                            settings.tunnelReplicas = value
                         },
                         onSettingsImported = { reloadSettingsFromStore() },
                     )
@@ -1020,6 +1027,8 @@ private fun SettingsTab(
     onWakeLockChange: (Boolean) -> Unit,
     tunnelProtocol: String,
     onTunnelProtocolChange: (String) -> Unit,
+    tunnelReplicas: Int,
+    onTunnelReplicasChange: (Int) -> Unit,
     onSettingsImported: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1162,6 +1171,45 @@ private fun SettingsTab(
                             )
                         }
                     }
+                }
+            }
+            HorizontalDivider(color = DividerColor)
+            Column(modifier = Modifier.padding(vertical = 10.dp)) {
+                Text("Connector tunnel", color = TextMain, fontSize = 14.sp)
+                Text(
+                    "Jumlah proses cloudflared (replica) dengan token " +
+                        "yang sama. Lebih banyak = transfer paralel lebih " +
+                        "kencang, tapi CPU/baterai lebih boros. 1 = " +
+                        "perilaku lama. Berlaku saat Start berikutnya.",
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    (1..com.arbdevai.devmcp.core.Settings.MAX_TUNNEL_REPLICAS)
+                        .forEach { value ->
+                            val active = value == tunnelReplicas
+                            Box(
+                                modifier = Modifier
+                                    .background(
+                                        if (active) Lime else Color.Transparent,
+                                        RoundedCornerShape(999.dp),
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (active) Lime else Color(0xFF333333),
+                                        RoundedCornerShape(999.dp),
+                                    )
+                                    .clickable { onTunnelReplicasChange(value) }
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    value.toString(),
+                                    color = if (active) Color.Black else TextMain,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                        }
                 }
             }
             HorizontalDivider(color = DividerColor)
