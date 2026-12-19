@@ -546,7 +546,7 @@ class Tools(
 
     fun has(name: String): Boolean = byName.containsKey(name)
 
-    /** Resolusi path sama seperti tool file, untuk endpoint biner /files/*. */
+    /** Resolusi path sama seperti tool file, untuk endpoint biner files. */
     fun resolveFile(path: String): File = resolve(path)
 
     /** Mode read-only terkini, untuk gerbang upload biner. */
