@@ -2,6 +2,27 @@
 
 ## Status
 
+- v0.7.1 (vc23): poles visual ke referensi + gestur (keluhan user
+  2026-12-20 membandingkan screenshot v0.7.0 dengan referensi:
+  tidak pakai library, aset dekorasi tidak di-generate, gestur
+  navigasi buruk). Aset generate: ilustrasi server 3D ungu
+  menyala di hero (drawable-nodpi/hero_server.webp 640px) + logo
+  server-di-atas-awan di header (logo_server.webp 384px), total
+  ~52 KB. Chart library beneran Vico compose-m3 2.1.2 dari Maven
+  Central (2.5.2 butuh compileSdk 37, proyek compileSdk 36/AGP
+  8.13) untuk Aktivitas Network (kurva kubik dua seri + gradasi),
+  sparkline ring, batang Statistik; scroll/zoom chart mati supaya
+  tidak bentrok gestur. Ring gauge lebih tebal + glow, kartu
+  shadow ungu, glow radial latar atas. Meta chipset diperbaiki:
+  SOC_MODEL "unknown" di LineageOS Redmi 9C tidak lagi tampil;
+  baca ro.soc.model/ro.board.platform/HARDWARE dan petakan
+  mt6765 -> Helio G35 (plus peta umum lain), fallback platform
+  mentah. Gestur: HorizontalPager geser horizontal antar 4 tab
+  mengikuti jari (tap ikon bawah menganimasikan pager sama),
+  BackHandler back dari tab mana pun ke Dashboard dulu baru
+  keluar dari Dashboard, enableOnBackInvokedCallback predictive
+  back, navigationBarsPadding di tab bar + ikon 26dp target
+  sentuh lebih besar. Nol regresi fungsi/setting/gerbang.
 - v0.7.0 (vc22): redesain UI total mengikuti referensi dashboard
   yang dipilih user 2026-12-20 (screenshot DevBox Server
   Monitoring): latar gradasi navy-ungu gelap, kartu ungu tua
