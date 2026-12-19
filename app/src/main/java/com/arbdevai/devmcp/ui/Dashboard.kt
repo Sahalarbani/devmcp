@@ -253,39 +253,67 @@ fun DashboardTab(
             HeroCard(status, stats.uptimeTodayMs, nowMs)
         }
 
-        // Start/Stop besar tepat di bawah hero.
-        if (status.running) {
-            OutlinedButton(
-                onClick = onStop,
+        // Start/Stop pill gradasi menyatu bahasa visual v0.7.2
+        // (keluhan user: outline merah datar tidak nyambung desain).
+        val running = status.running
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .shadow(
+                    elevation = 16.dp,
+                    shape = RoundedCornerShape(999.dp),
+                    ambientColor = (if (running) Palette.Pink else Palette.PurpleDeep)
+                        .copy(alpha = 0.45f),
+                    spotColor = (if (running) Palette.Pink else Palette.PurpleDeep)
+                        .copy(alpha = 0.55f),
+                )
+                .clip(RoundedCornerShape(999.dp))
+                .background(
+                    Brush.linearGradient(
+                        if (running) {
+                            listOf(Color(0xFF8F1038), Color(0xFFD81B60), Color(0xFFFF5A7A))
+                        } else {
+                            listOf(Palette.PurpleDeep, Palette.Purple, Color(0xFF00C853))
+                        }
+                    )
+                )
+                .border(
+                    1.dp,
+                    Brush.linearGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.35f),
+                            Color.White.copy(alpha = 0.05f),
+                        )
+                    ),
+                    RoundedCornerShape(999.dp),
+                )
+                .clickable { if (running) onStop() else onStart() },
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = Palette.Red
-                ),
-                border = androidx.compose.foundation.BorderStroke(1.5.dp, Palette.Red),
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.22f)),
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Stop server", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Icon(
+                    if (running) Icons.Filled.Close else Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(19.dp),
+                )
             }
-        } else {
-            Button(
-                onClick = onStart,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Palette.PurpleDeep,
-                    contentColor = Color.White,
-                ),
-            ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Start server", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                if (running) "Stop server" else "Start server",
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.3.sp,
+            )
         }
         status.lastError?.let { error ->
             Text(error, color = Palette.Red, fontSize = 12.sp)
