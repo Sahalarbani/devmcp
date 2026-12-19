@@ -150,8 +150,9 @@ private enum class Tab(val label: String, val iconRes: Int) {
 
 private enum class LogFilter(val label: String) {
     SEMUA("Semua"),
-    ERROR("Error"),
+    TRANSFER("Transfer"),
     TUNNEL("Tunnel"),
+    ERROR("Error"),
     // Riwayat perintah terstruktur dari commands.log (v0.4.1),
     // bukan filter baris log UI.
     PERINTAH("Perintah"),
@@ -345,7 +346,7 @@ private fun DevMcpScreen() {
                         onStop = { DevMcpService.stop(context) },
                         onOpenLog = { tab = Tab.LOG },
                     )
-                    Tab.STATISTIK -> StatistikTab(
+                    Tab.STATISTIK -> com.arbdevai.devmcp.ui.StatistikTab(
                         status = status,
                         readOnly = readOnly,
                         allowExec = allowExec,
@@ -515,36 +516,6 @@ private fun TabBar(current: Tab, logErrorBadge: Boolean, onSelect: (Tab) -> Unit
 }
 
 
-/** Tab Statistik (diisi lengkap Bagian 2): ringkasan + job. */
-@Composable
-private fun StatistikTab(
-    status: com.arbdevai.devmcp.core.ServerStatus,
-    readOnly: Boolean,
-    allowExec: Boolean,
-    allowInput: Boolean,
-    allowInstall: Boolean,
-    allowAdb: Boolean,
-) {
-    Column(
-        modifier = Modifier.verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        CardBox {
-            StatusRow("Perintah tool hari ini", status.toolCallsToday.toString())
-            StatusRow("Job background jalan", status.jobsRunning.toString())
-            StatusRow(
-                "Mode read-only",
-                if (readOnly) "aktif" else "mati",
-                if (readOnly) WarningYellow else TextMain,
-            )
-        }
-        if (status.jobs.isNotEmpty()) {
-            JobsCard(status)
-        }
-        Spacer(Modifier.height(6.dp))
-    }
-}
-
 /** Daftar job background terakhir + tombol Stop (v0.3.4). */
 @Composable
 private fun JobsCard(status: com.arbdevai.devmcp.core.ServerStatus) {
@@ -642,13 +613,17 @@ private fun LogTab(logLines: List<String>, workDirPath: String) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var filter by remember { mutableStateOf(LogFilter.SEMUA) }
-    val visible = remember(logLines, filter) {
-        when (filter) {
+    var search by remember { mutableStateOf("") }
+    val visible = remember(logLines, filter, search) {
+        val base = when (filter) {
             LogFilter.SEMUA -> logLines
+            LogFilter.TRANSFER -> logLines.filter { LogClassifier.isTransfer(it) }
             LogFilter.ERROR -> logLines.filter { LogClassifier.isErrorOrWarning(it) }
             LogFilter.TUNNEL -> logLines.filter { LogClassifier.isTunnel(it) }
             LogFilter.PERINTAH -> emptyList()
         }
+        if (search.isBlank()) base
+        else base.filter { it.contains(search, ignoreCase = true) }
     }
     // Riwayat perintah (v0.4.1): parse commands.log di folder kerja,
     // dimuat ulang saat chip Perintah dipilih dan saat log bertambah.
@@ -670,6 +645,22 @@ private fun LogTab(logLines: List<String>, workDirPath: String) {
         visible.joinToString("\n")
     }
     Column {
+        OutlinedTextField(
+            value = search,
+            onValueChange = { search = it },
+            placeholder = {
+                Text("Cari di log...", color = LogDim, fontSize = 13.sp)
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = tokenFieldColors(),
+            textStyle = androidx.compose.ui.text.TextStyle(
+                color = TextMain,
+                fontSize = 13.sp,
+            ),
+        )
+        Spacer(Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -727,7 +718,11 @@ private fun LogTab(logLines: List<String>, workDirPath: String) {
         }
         Spacer(Modifier.height(10.dp))
         if (filter == LogFilter.PERINTAH) {
-            HistoryView(history, Modifier.weight(1f))
+            val shownHistory = if (search.isBlank()) history else history.filter {
+                it.tool.contains(search, ignoreCase = true) ||
+                    it.summary.contains(search, ignoreCase = true)
+            }
+            HistoryView(shownHistory, Modifier.weight(1f))
         } else {
             LogView(visible, Modifier.weight(1f))
         }

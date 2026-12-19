@@ -64,6 +64,10 @@ object LogClassifier {
     fun isErrorOrWarning(line: String): Boolean =
         classify(line).let { it == LogKind.ERROR || it == LogKind.WARNING }
 
+    /** Filter chip "Transfer" (v0.7.0): baris transfer biner. */
+    fun isTransfer(line: String): Boolean =
+        "transfer" in line.lowercase()
+
     /** Filter chip "Tunnel": baris soal tunnel / cloudflared. */
     fun isTunnel(line: String): Boolean {
         val lower = line.lowercase()
