@@ -1597,12 +1597,33 @@ private fun AdbWirelessCard() {
         .collectAsStateWithLifecycle()
     val discoveredConnect by connectDiscovery.discovered
         .collectAsStateWithLifecycle()
-    DisposableEffect(pairingDiscovery, connectDiscovery) {
-        pairingDiscovery.start()
-        connectDiscovery.start()
+    // Saklar eksplisit user (keputusan 2026-12-20): discovery
+    // TIDAK jalan otomatis. Akar spam log sebelumnya: pager
+    // beyondViewportPageCount=1 membuat kartu ini ter-compose
+    // walau tab Pengaturan belum terlihat, DisposableEffect lama
+    // menyalakan mDNS berulang. Sekarang default mati tiap app
+    // dibuka, hanya nyala saat user menekan saklar, mati saat
+    // dimatikan lagi / kartu ditinggalkan / timeout 3 menit.
+    var adbDiscoveryOn by remember { mutableStateOf(false) }
+    DisposableEffect(adbDiscoveryOn, pairingDiscovery, connectDiscovery) {
+        if (adbDiscoveryOn) {
+            pairingDiscovery.start()
+            connectDiscovery.start()
+            AdbLog.i("ADB", "Discovery dinyalakan user")
+        }
         onDispose {
             pairingDiscovery.stop()
             connectDiscovery.stop()
+            if (adbDiscoveryOn) AdbLog.i("ADB", "Discovery dimatikan")
+        }
+    }
+    LaunchedEffect(adbDiscoveryOn) {
+        if (adbDiscoveryOn) {
+            kotlinx.coroutines.delay(180_000)
+            if (adbDiscoveryOn) {
+                adbDiscoveryOn = false
+                AdbLog.i("ADB", "Discovery mati sendiri (timeout 3 menit)")
+            }
         }
     }
 
@@ -1996,6 +2017,33 @@ private fun AdbWirelessCard() {
                 color = TextMuted,
                 fontSize = 12.sp,
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Nyalakan ADB",
+                        color = TextMain,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        if (adbDiscoveryOn) {
+                            "Mencari HP... mati sendiri dalam 3 menit."
+                        } else {
+                            "Mati. Pencarian HP tidak jalan sampai " +
+                                "saklar ini dinyalakan."
+                        },
+                        color = if (adbDiscoveryOn) Lime else TextMuted,
+                        fontSize = 11.5.sp,
+                    )
+                }
+                Switch(
+                    checked = adbDiscoveryOn,
+                    onCheckedChange = { adbDiscoveryOn = it },
+                )
+            }
             if (devices.isNotEmpty()) {
                 devices.forEach { device ->
                     AdbDeviceRow(

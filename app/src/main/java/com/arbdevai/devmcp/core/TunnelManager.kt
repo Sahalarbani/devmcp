@@ -87,6 +87,9 @@ class TunnelManager(private val context: Context) {
     }
 
     private val shouldRun = AtomicBoolean(false)
+    // Log resolv.conf cukup sekali per Start (v0.7.2: 4 replica
+    // mencetak baris yang sama + spam rm membanjiri log).
+    private val resolvLogShown = AtomicBoolean(false)
     @Volatile
     private var replicas: List<Replica> = emptyList()
     @Volatile
@@ -135,6 +138,7 @@ class TunnelManager(private val context: Context) {
             return
         }
         shouldRun.set(true)
+        resolvLogShown.set(false)
         everConnected = false
         dropNotified = false
         tokenFile = null
@@ -474,9 +478,14 @@ class TunnelManager(private val context: Context) {
         }
         if (trimmed.isEmpty()) return
         if (trimmed.startsWith("resolv.conf")) {
-            ServerState.log(trimmed.take(400))
+            if (resolvLogShown.compareAndSet(false, true)) {
+                ServerState.log(trimmed.take(400))
+            }
             return
         }
+        // Spam persiapan /etc (rm file .rc tidak ada) bukan error
+        // tunnel; jangan banjiri log UI.
+        if (trimmed.startsWith("rm:") || trimmed.startsWith("cp:")) return
         // Semua baris diteruskan apa adanya; bug v0.1.0 tidak terlihat
         // penyebabnya karena baris fatal ikut terfilter di sini.
         ServerState.log("cloudflared${replica.label}: ${trimmed.take(400)}")
@@ -665,22 +674,22 @@ class TunnelManager(private val context: Context) {
          * Hasil akhir selalu di-echo supaya terlihat di log app.
          */
         private val RESOLV_SCRIPT = """
-            if grep -q '^nameserver' /etc/resolv.conf 2>/dev/null; then
+            if grep -q 'nameserver' /etc/resolv.conf 2>/dev/null; then
               echo "resolv.conf sudah ada: ${'$'}(tr '\n' ' ' < /etc/resolv.conf)"
             else
               mkdir -p /data/local/tmp/devmcp
               printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /data/local/tmp/devmcp/resolv.conf
               chmod 644 /data/local/tmp/devmcp/resolv.conf
-              if printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /etc/resolv.conf 2>/dev/null && grep -q '^nameserver' /etc/resolv.conf 2>/dev/null; then
+              if printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /etc/resolv.conf 2>/dev/null && grep -q 'nameserver' /etc/resolv.conf 2>/dev/null; then
                 echo "resolv.conf ditulis langsung ke /etc/resolv.conf"
-              elif touch /etc/resolv.conf 2>/dev/null && mount -o bind /data/local/tmp/devmcp/resolv.conf /etc/resolv.conf 2>/dev/null && grep -q '^nameserver' /etc/resolv.conf 2>/dev/null; then
+              elif touch /etc/resolv.conf 2>/dev/null && mount -o bind /data/local/tmp/devmcp/resolv.conf /etc/resolv.conf 2>/dev/null && grep -q 'nameserver' /etc/resolv.conf 2>/dev/null; then
                 echo "resolv.conf bind-mount file ke /etc/resolv.conf"
               else
-                rm -rf /data/local/tmp/devmcp/etc
+                rm -rf /data/local/tmp/devmcp/etc 2>/dev/null
                 mkdir -p /data/local/tmp/devmcp/etc
                 cp -a /system/etc/. /data/local/tmp/devmcp/etc/ 2>/dev/null || cp -r /system/etc/. /data/local/tmp/devmcp/etc/ 2>/dev/null
                 printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /data/local/tmp/devmcp/etc/resolv.conf
-                if mount -o bind /data/local/tmp/devmcp/etc /etc 2>/dev/null && grep -q '^nameserver' /etc/resolv.conf 2>/dev/null; then
+                if mount -o bind /data/local/tmp/devmcp/etc /etc 2>/dev/null && grep -q 'nameserver' /etc/resolv.conf 2>/dev/null; then
                   echo "resolv.conf bind-mount direktori /etc"
                 else
                   echo "resolv.conf GAGAL dibuat, isi sekarang: ${'$'}(cat /etc/resolv.conf 2>&1 | tr '\n' ' ')"
