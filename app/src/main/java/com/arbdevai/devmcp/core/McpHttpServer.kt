@@ -11,9 +11,11 @@ import com.arbdevai.devmcp.BuildConfig
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
+import java.io.RandomAccessFile
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLDecoder
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -44,6 +46,10 @@ import org.json.JSONObject
  *    memakai ulang koneksi keep-alive ke origin dan request berikutnya
  *    tercampur sisa body request sebelumnya (desync 501 terbukti di
  *    lapangan); menutup koneksi tiap respons menghilangkan itu.
+ *  - GET /files/download?path=... dan POST /files/upload?path=...&offset=...
+ *    (v0.6.2): transfer biner streaming untuk file besar (1 GB+),
+ *    auth Bearer yang sama, download dukung Range, upload ditolak
+ *    mode read-only. Tanpa base64 dan tanpa duplikasi payload MCP.
  * Server hanya listen di 127.0.0.1; eksposur internet hanya lewat tunnel.
  * Gerbang read-only/toggle keamanan berlaku sama untuk semua klien
  * karena tools/call selalu lewat Tools.call yang sama.
@@ -131,13 +137,20 @@ class McpHttpServer(
                     )
                     socket.getOutputStream().flush()
                 }
-                val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-                val body = if (contentLength > 0) {
-                    readExactly(stream, contentLength)
+                val contentLength = headers["content-length"]?.toLongOrNull() ?: 0L
+                val query = rawPath.substringAfter("?", "")
+                if (path.startsWith("/files/")) {
+                    // Endpoint biner: body TIDAK dibuffer utuh (file
+                    // 1 GB+); handler membaca/menulis streaming.
+                    handleFiles(socket, method, path, query, headers, stream, contentLength)
                 } else {
-                    ByteArray(0)
+                    val body = if (contentLength > 0) {
+                        readExactly(stream, contentLength.toInt())
+                    } else {
+                        ByteArray(0)
+                    }
+                    route(socket, method, path, headers, body)
                 }
-                route(socket, method, path, headers, body)
                 closeGracefully(socket, stream)
             } catch (e: Exception) {
                 // Koneksi putus di tengah jalan itu wajar (tunnel/client);
@@ -207,11 +220,286 @@ class McpHttpServer(
         }
     }
 
-    private fun handleMcp(socket: Socket, headers: Map<String, String>, body: ByteArray) {
+    private fun authorized(headers: Map<String, String>): Boolean {
         val token = tokenProvider()
-        val authorized = token.isNotEmpty() &&
-            headers["authorization"] == "Bearer $token"
-        if (!authorized) {
+        return token.isNotEmpty() && headers["authorization"] == "Bearer $token"
+    }
+
+    // ------------------------------------------------------------------
+    // Transfer biner /files/* (v0.6.2)
+    // ------------------------------------------------------------------
+
+    /**
+     * Download/upload biner streaming untuk file besar. Jalur MCP JSON
+     * membayar base64 +33% dan (sebelum v0.6.2) duplikasi
+     * structuredContent; endpoint ini mengirim byte mentah per potong
+     * 64 KB, tidak pernah memuat file utuh ke RAM, dan jalan paralel
+     * per koneksi (pool thread yang sama dengan /mcp).
+     */
+    private fun handleFiles(
+        socket: Socket,
+        method: String,
+        path: String,
+        query: String,
+        headers: Map<String, String>,
+        input: BufferedInputStream,
+        contentLength: Long,
+    ) {
+        if (!authorized(headers)) {
+            sendJson(socket, 401, JSONObject().put("error", "unauthorized"))
+            return
+        }
+        val params = parseQuery(query)
+        when {
+            method == "GET" && path == "/files/download" ->
+                handleDownload(socket, params, headers)
+            method == "POST" && path == "/files/upload" ->
+                handleUpload(socket, params, input, contentLength)
+            path == "/files/download" || path == "/files/upload" -> sendBytes(
+                socket, 405, "application/json",
+                JSONObject().put(
+                    "error",
+                    "method not allowed: download pakai GET, upload pakai POST"
+                ).toString().toByteArray(Charsets.UTF_8),
+                extraHeaders = mapOf(
+                    "Allow" to if (path == "/files/download") "GET" else "POST"
+                ),
+            )
+            else -> sendJson(socket, 404, JSONObject().put("error", "not found"))
+        }
+    }
+
+    private fun parseQuery(query: String): Map<String, String> {
+        if (query.isEmpty()) return emptyMap()
+        val params = mutableMapOf<String, String>()
+        for (pair in query.split("&")) {
+            if (pair.isEmpty()) continue
+            val idx = pair.indexOf('=')
+            val key = if (idx >= 0) pair.substring(0, idx) else pair
+            val value = if (idx >= 0) pair.substring(idx + 1) else ""
+            try {
+                params[URLDecoder.decode(key, "UTF-8")] =
+                    URLDecoder.decode(value, "UTF-8")
+            } catch (e: Exception) {
+                params[key] = value
+            }
+        }
+        return params
+    }
+
+    private fun handleDownload(
+        socket: Socket,
+        params: Map<String, String>,
+        headers: Map<String, String>,
+    ) {
+        val pathArg = params["path"] ?: ""
+        if (pathArg.isEmpty()) {
+            sendJson(socket, 400, JSONObject().put("error", "parameter path kosong"))
+            return
+        }
+        val file = tools.resolveFile(pathArg)
+        if (!file.isFile) {
+            sendJson(
+                socket, 404,
+                JSONObject().put("error", "file tidak ditemukan: ${file.absolutePath}")
+            )
+            return
+        }
+        val size = file.length()
+        var start = 0L
+        var end = size - 1
+        var partial = false
+        val range = headers["range"]?.trim()
+        if (!range.isNullOrEmpty()) {
+            val parsed = parseRange(range, size)
+            if (parsed == null) {
+                sendBytes(
+                    socket, 416, "application/json",
+                    JSONObject().put("error", "range tidak valid: $range")
+                        .toString().toByteArray(Charsets.UTF_8),
+                    extraHeaders = mapOf("Content-Range" to "bytes */$size"),
+                )
+                return
+            }
+            start = parsed.first
+            end = parsed.second
+            partial = true
+        }
+        val length = if (size == 0L) 0L else end - start + 1
+        val extra = mutableMapOf("Accept-Ranges" to "bytes")
+        if (partial) extra["Content-Range"] = "bytes $start-$end/$size"
+        val started = System.currentTimeMillis()
+        tools.logNote(
+            "transfer download mulai: ${file.absolutePath} " +
+                "($length dari $size byte${if (partial) ", range $start-$end" else ""})"
+        )
+        var sent = 0L
+        try {
+            val out = BufferedOutputStream(socket.getOutputStream(), WRITE_BUFFER_BYTES)
+            out.write(
+                headBytes(
+                    if (partial) 206 else 200,
+                    "application/octet-stream", length, extra,
+                )
+            )
+            if (length > 0) {
+                RandomAccessFile(file, "r").use { raf ->
+                    raf.seek(start)
+                    val buffer = ByteArray(STREAM_CHUNK_BYTES)
+                    var remaining = length
+                    while (remaining > 0) {
+                        val n = raf.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                        sent += n
+                        remaining -= n
+                    }
+                }
+            }
+            out.flush()
+            val seconds = (System.currentTimeMillis() - started) / 1000.0
+            tools.logNote(
+                "transfer download selesai: ${file.absolutePath} " +
+                    "$sent byte dalam ${"%.1f".format(seconds)} detik"
+            )
+        } catch (e: Exception) {
+            tools.logNote(
+                "peringatan: transfer download terputus: ${file.absolutePath} " +
+                    "terkirim $sent dari $length byte: ${e.message}"
+            )
+            throw e
+        }
+    }
+
+    /** Range satu rentang: bytes=start-end | start- | -suffix. */
+    private fun parseRange(range: String, size: Long): Pair<Long, Long>? {
+        if (size == 0L) return null
+        val spec = range.removePrefix("bytes=").trim()
+        if (spec.contains(",")) return null // multi-range tidak didukung
+        val dash = spec.indexOf('-')
+        if (dash < 0) return null
+        val startPart = spec.substring(0, dash).trim()
+        val endPart = spec.substring(dash + 1).trim()
+        return try {
+            when {
+                startPart.isEmpty() -> {
+                    val suffix = endPart.toLong()
+                    if (suffix <= 0) null
+                    else maxOf(0L, size - suffix) to size - 1
+                }
+                endPart.isEmpty() -> {
+                    val start = startPart.toLong()
+                    if (start < 0 || start >= size) null else start to size - 1
+                }
+                else -> {
+                    val start = startPart.toLong()
+                    val end = minOf(endPart.toLong(), size - 1)
+                    if (start < 0 || start > end) null else start to end
+                }
+            }
+        } catch (e: NumberFormatException) {
+            null
+        }
+    }
+
+    private fun handleUpload(
+        socket: Socket,
+        params: Map<String, String>,
+        input: BufferedInputStream,
+        contentLength: Long,
+    ) {
+        if (tools.isReadOnly) {
+            tools.logNote(
+                "peringatan: upload biner tidak dijalankan, mode read-only aktif"
+            )
+            sendJson(
+                socket, 403,
+                JSONObject().put(
+                    "error",
+                    "upload ditolak: mode read-only aktif di DevMCP. " +
+                        "Matikan mode read-only di tab Pengaturan > Keamanan " +
+                        "untuk mengizinkannya."
+                )
+            )
+            return
+        }
+        val pathArg = params["path"] ?: ""
+        if (pathArg.isEmpty()) {
+            sendJson(socket, 400, JSONObject().put("error", "parameter path kosong"))
+            return
+        }
+        val offset = params["offset"]?.toLongOrNull() ?: 0L
+        if (offset < 0) {
+            sendJson(socket, 400, JSONObject().put("error", "offset tidak boleh negatif"))
+            return
+        }
+        val truncate = params["truncate"] == "1" && offset == 0L
+        val file = tools.resolveFile(pathArg)
+        val started = System.currentTimeMillis()
+        tools.logNote(
+            "transfer upload mulai: ${file.absolutePath} " +
+                "(offset $offset, $contentLength byte${if (truncate) ", truncate" else ""})"
+        )
+        var written = 0L
+        try {
+            file.parentFile?.mkdirs()
+            RandomAccessFile(file, "rw").use { raf ->
+                if (truncate) raf.setLength(0)
+                raf.seek(offset)
+                val buffer = ByteArray(STREAM_CHUNK_BYTES)
+                var remaining = contentLength
+                while (remaining > 0) {
+                    val n = input.read(
+                        buffer, 0, minOf(buffer.size.toLong(), remaining).toInt()
+                    )
+                    if (n < 0) break
+                    raf.write(buffer, 0, n)
+                    written += n
+                    remaining -= n
+                }
+            }
+        } catch (e: Exception) {
+            tools.logNote(
+                "peringatan: transfer upload gagal: ${file.absolutePath} " +
+                    "tertulis $written dari $contentLength byte: ${e.message}"
+            )
+            sendJson(
+                socket, 500,
+                JSONObject().put("error", "upload gagal: ${e.message}")
+                    .put("bytes_written", written)
+            )
+            return
+        }
+        val seconds = (System.currentTimeMillis() - started) / 1000.0
+        tools.logNote(
+            "transfer upload selesai: ${file.absolutePath} " +
+                "$written byte dalam ${"%.1f".format(seconds)} detik"
+        )
+        if (written < contentLength) {
+            sendJson(
+                socket, 400,
+                JSONObject().put(
+                    "error",
+                    "body terpotong: diterima $written dari $contentLength byte"
+                ).put("path", file.absolutePath)
+                    .put("offset", offset)
+                    .put("bytes_written", written)
+                    .put("total", file.length())
+            )
+            return
+        }
+        sendJson(
+            socket, 200,
+            JSONObject()
+                .put("path", file.absolutePath)
+                .put("offset", offset)
+                .put("bytes_written", written)
+                .put("total", file.length())
+        )
+    }
+
+    private fun handleMcp(socket: Socket, headers: Map<String, String>, body: ByteArray) {
+        if (!authorized(headers)) {
             sendJson(socket, 401, JSONObject().put("error", "unauthorized"))
             return
         }
@@ -373,18 +661,24 @@ class McpHttpServer(
                 }
                 try {
                     val result = tools.call(name, arguments)
-                    JSONObject()
+                    val resultText = result.toString()
+                    val payload = JSONObject()
                         .put(
                             "content",
                             org.json.JSONArray().put(
-                                JSONObject().put("type", "text").put("text", result.toString())
+                                JSONObject().put("type", "text").put("text", resultText)
                             )
                         )
-                        // structuredContent (spec 2025-06-18): objek
-                        // hasil yang sama, untuk klien standar yang
-                        // memparse-nya; klien lama membaca content text.
-                        .put("structuredContent", result)
-                        .put("isError", false)
+                    // structuredContent (spec 2025-06-18): objek hasil
+                    // yang sama untuk klien standar; klien lama membaca
+                    // content text. Hasil besar (>64 KB, mis. chunk file
+                    // / screencap inline base64) TIDAK diduplikasi
+                    // (v0.6.2): duplikasi menggandakan byte di kabel
+                    // tunnel yang sempit.
+                    if (resultText.length <= STRUCTURED_CONTENT_MAX_CHARS) {
+                        payload.put("structuredContent", result)
+                    }
+                    payload.put("isError", false)
                 } catch (e: Exception) {
                     JSONObject()
                         .put(
@@ -552,6 +846,36 @@ class McpHttpServer(
         sendBytes(socket, status, "application/json", payload.toString().toByteArray(Charsets.UTF_8))
     }
 
+    private fun headBytes(
+        status: Int,
+        contentType: String,
+        contentLength: Long,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): ByteArray {
+        val reason = when (status) {
+            200 -> "OK"
+            202 -> "Accepted"
+            206 -> "Partial Content"
+            400 -> "Bad Request"
+            401 -> "Unauthorized"
+            403 -> "Forbidden"
+            404 -> "Not Found"
+            405 -> "Method Not Allowed"
+            416 -> "Range Not Satisfiable"
+            500 -> "Internal Server Error"
+            else -> "OK"
+        }
+        val head = StringBuilder()
+            .append("HTTP/1.1 $status $reason\r\n")
+            .append("Content-Type: $contentType\r\n")
+            .append("Content-Length: $contentLength\r\n")
+        for ((key, value) in extraHeaders) {
+            head.append("$key: $value\r\n")
+        }
+        head.append("Connection: close\r\n\r\n")
+        return head.toString().toByteArray(Charsets.ISO_8859_1)
+    }
+
     private fun sendBytes(
         socket: Socket,
         status: Int,
@@ -559,24 +883,7 @@ class McpHttpServer(
         data: ByteArray,
         extraHeaders: Map<String, String> = emptyMap(),
     ) {
-        val reason = when (status) {
-            200 -> "OK"
-            202 -> "Accepted"
-            400 -> "Bad Request"
-            401 -> "Unauthorized"
-            404 -> "Not Found"
-            405 -> "Method Not Allowed"
-            else -> "OK"
-        }
-        val head = StringBuilder()
-            .append("HTTP/1.1 $status $reason\r\n")
-            .append("Content-Type: $contentType\r\n")
-            .append("Content-Length: ${data.size}\r\n")
-        for ((key, value) in extraHeaders) {
-            head.append("$key: $value\r\n")
-        }
-        head.append("Connection: close\r\n\r\n")
-        val headBytes = head.toString().toByteArray(Charsets.ISO_8859_1)
+        val headBytes = headBytes(status, contentType, data.size.toLong(), extraHeaders)
         // Tulis lewat buffer 64 KB dan body per potong 32 KB sampai
         // habis, flush sebelum kembali (handle lalu shutdownOutput +
         // drain, lihat closeGracefully). Jalur lama menulis seluruh
@@ -613,6 +920,8 @@ class McpHttpServer(
         private const val SEND_BUFFER_BYTES = 256 * 1024
         private const val WRITE_BUFFER_BYTES = 64 * 1024
         private const val WRITE_CHUNK_BYTES = 32 * 1024
+        private const val STREAM_CHUNK_BYTES = 64 * 1024
+        private const val STRUCTURED_CONTENT_MAX_CHARS = 64 * 1024
         private const val DRAIN_TIMEOUT_MS = 1_500
         private const val DRAIN_MAX_BYTES = 256 * 1024
     }

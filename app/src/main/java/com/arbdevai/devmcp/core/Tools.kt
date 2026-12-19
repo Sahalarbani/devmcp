@@ -546,6 +546,15 @@ class Tools(
 
     fun has(name: String): Boolean = byName.containsKey(name)
 
+    /** Resolusi path sama seperti tool file, untuk endpoint biner /files/*. */
+    fun resolveFile(path: String): File = resolve(path)
+
+    /** Mode read-only terkini, untuk gerbang upload biner. */
+    val isReadOnly: Boolean get() = settings.readOnly
+
+    /** Catatan satu baris ke commands.log + log UI (transfer biner). */
+    fun logNote(line: String) = commandLog.logNote(line)
+
     fun call(name: String, args: JSONObject): JSONObject {
         val tool = byName[name] ?: throw ToolException("tool tidak dikenal: $name")
         // Statistik perintah hari ini (v0.3.4), termasuk yang ditolak
