@@ -2,6 +2,33 @@
 
 ## Status
 
+- v0.7.0 (vc22): redesain UI total mengikuti referensi dashboard
+  yang dipilih user 2026-12-20 (screenshot DevBox Server
+  Monitoring): latar gradasi navy-ungu gelap, kartu ungu tua
+  radius 20, aksen ungu #8B5CFF, hijau online, biru, kuning.
+  Empat tab: Dashboard (header logo+refresh+lonceng badge error,
+  hero Tunnel Online garis hijau + angka koneksi + ilustrasi
+  server + meta Android/chipset/versi, Start/Stop besar, badge
+  read-only, empat ring gauge RAM/Storage/Baterai/Network dengan
+  sparkline, chart Aktivitas Network dua seri download biru /
+  upload ungu tab 1j/6j/12j/24j nyata, Status Layanan MCP +
+  Tunnel + Panel Overlay, Log Terakhir 4 entri), Statistik
+  (perintah per jam 24 jam, total/error hari ini, tool teratas,
+  transfer terakhir, daftar 35 tool berkelompok + status
+  gerbang), Log (chip Semua/Transfer/Tunnel/Error/Perintah +
+  pencarian + Salin/Bersihkan), Pengaturan (semua setting v0.6.2
+  utuh, seksi berikon + penjelasan). Chart custom Canvas
+  (ui/Charts.kt ring/sparkline/area/batang), TANPA library baru:
+  Compose Material3 yang sudah ada cukup, APK tidak membengkak.
+  Data nyata dari core/StatsStore.kt: sampel throughput +
+  koneksi tiap 5 detik saat server jalan (byte dihitung di loop
+  endpoint biner), agregat per jam + perintah/error per jam +
+  tool teratas + 5 transfer terakhir (chunk sefile digabung
+  60 detik) + uptime/peak/total hari ini disimpan persisten
+  JSON kecil, dipangkas 48 jam, reset harian; tanpa polling
+  saat server berhenti, refresh dashboard 1x/detik hanya saat
+  tab tampil. Keadaan kosong jujur bila data belum ada.
+  Nol perubahan perilaku server/tool/gerbang/update.
 - v0.6.2 (vc21): transfer file besar biner, target 1 GB+ (user
   2026-12-20: "tunnel kita bisa kirim file 1GB atau lebih bisa
   kenceng"; bukti ukur HTTP2 dini hari itu: MCP JSON 1 stream

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.DevMCP" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#000000</item>
-        <item name="android:statusBarColor">#000000</item>
-        <item name="android:navigationBarColor">#000000</item>
-        <item name="android:colorAccent">#C6F135</item>
+        <item name="android:windowBackground">#0D0B26</item>
+        <item name="android:statusBarColor">#0D0B26</item>
+        <item name="android:navigationBarColor">#07061A</item>
+        <item name="android:colorAccent">#8B5CFF</item>
     </style>
 </resources>

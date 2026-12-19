@@ -520,7 +520,7 @@ private fun TabBar(current: Tab, logErrorBadge: Boolean, onSelect: (Tab) -> Unit
 @Composable
 private fun JobsCard(status: com.arbdevai.devmcp.core.ServerStatus) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SectionLabel("Job background")
+        SectionLabel("Job background", R.drawable.ic_nav_stats)
         CardBox {
             status.jobs.forEachIndexed { index, job ->
                 if (index > 0) HorizontalDivider(color = DividerColor)
@@ -596,15 +596,43 @@ private fun CardBox(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun SectionLabel(text: String) {
-    Text(
-        text.uppercase(),
-        color = LogDim,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.Medium,
-        letterSpacing = 1.sp,
-        modifier = Modifier.padding(start = 2.dp, top = 6.dp, bottom = 2.dp),
-    )
+private fun SectionLabel(
+    text: String,
+    iconRes: Int? = null,
+    description: String? = null,
+) {
+    Row(
+        modifier = Modifier.padding(start = 2.dp, top = 8.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (iconRes != null) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .background(SurfaceVariant, RoundedCornerShape(9.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    tint = Lime,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Spacer(Modifier.width(9.dp))
+        }
+        Column {
+            Text(
+                text,
+                color = TextMain,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            if (description != null) {
+                Text(description, color = LogDim, fontSize = 11.sp)
+            }
+        }
+    }
 }
 
 /** Tab Log: layar penuh, berwarna per baris, chip filter (mockup). */
@@ -912,14 +940,14 @@ private fun SettingsTab(
             StoragePermissionCard(onGrantClick = { openStorageSettings(context) })
         }
 
-        SectionLabel("Pembaruan aplikasi")
+        SectionLabel("Pembaruan aplikasi", R.drawable.ic_refresh, "Cek dan pasang versi DevMCP terbaru")
         UpdateCard(
             installGranted = installGranted,
             autoCheckUpdate = autoCheckUpdate,
             onAutoCheckUpdateChange = onAutoCheckUpdateChange,
         )
 
-        SectionLabel("Token")
+        SectionLabel("Token", R.drawable.ic_cube, "Kunci akses MCP dan tunnel Cloudflare")
         CardBox {
             Column(
                 modifier = Modifier.padding(vertical = 10.dp),
@@ -949,7 +977,7 @@ private fun SettingsTab(
             }
         }
 
-        SectionLabel("Perilaku")
+        SectionLabel("Perilaku", R.drawable.ic_nav_settings, "Autostart, auto-stop, protokol, connector, port")
         CardBox {
             Row(
                 modifier = Modifier
@@ -1146,13 +1174,13 @@ private fun SettingsTab(
             )
         }
 
-        SectionLabel("Panel arahan")
+        SectionLabel("Panel arahan", R.drawable.ic_overlay, "Panel melayang berisi arahan asisten")
         OverlayCard(overlayGranted = overlayGranted)
 
-        SectionLabel("ADB wireless")
+        SectionLabel("ADB wireless", R.drawable.ic_network, "Pair dan sambung ke HP lain tanpa kabel")
         AdbWirelessCard()
 
-        SectionLabel("Keamanan")
+        SectionLabel("Keamanan", R.drawable.ic_warning, "Mode read-only dan gerbang tool berbahaya")
         CardBox {
             SwitchRow(
                 label = "Mode read-only",
@@ -1201,7 +1229,7 @@ private fun SettingsTab(
             )
         }
 
-        SectionLabel("Cadangan pengaturan")
+        SectionLabel("Cadangan pengaturan", R.drawable.ic_storage, "Export dan import pengaturan tanpa token")
         SettingsBackupCard(onSettingsImported = onSettingsImported)
         Spacer(Modifier.height(8.dp))
     }
@@ -1908,8 +1936,8 @@ private fun AdbWirelessCard() {
                     .height(52.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Lime,
-                    contentColor = Color.Black,
+                    containerColor = com.arbdevai.devmcp.ui.Palette.PurpleDeep,
+                    contentColor = Color.White,
                 ),
             ) {
                 Text(
@@ -2348,7 +2376,7 @@ private fun DevMcpSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
         checked = checked,
         onCheckedChange = onCheckedChange,
         colors = SwitchDefaults.colors(
-            checkedThumbColor = Color.Black,
+            checkedThumbColor = Color.White,
             checkedTrackColor = Lime,
             uncheckedThumbColor = TextMuted,
             uncheckedTrackColor = SurfaceVariant,
@@ -2481,8 +2509,8 @@ private fun OverlayCard(overlayGranted: Boolean) {
                 Button(
                     onClick = { openOverlaySettings(context) },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Lime,
-                        contentColor = Color.Black,
+                        containerColor = com.arbdevai.devmcp.ui.Palette.PurpleDeep,
+                        contentColor = Color.White,
                     ),
                 ) {
                     Text("Beri izin tampil di atas aplikasi lain", fontSize = 13.sp)
