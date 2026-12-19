@@ -20,9 +20,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,6 +42,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -74,6 +80,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -200,7 +214,15 @@ private fun DevMcpScreen() {
     val navScope = rememberCoroutineScope()
     val tab = Tab.entries[pagerState.currentPage]
     fun goToTab(target: Tab) {
-        navScope.launch { pagerState.animateScrollToPage(target.ordinal) }
+        navScope.launch {
+            pagerState.animateScrollToPage(
+                target.ordinal,
+                animationSpec = spring(
+                    dampingRatio = 0.86f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            )
+        }
     }
     // Back dari tab mana pun kembali ke Dashboard dulu; dari
     // Dashboard back keluar app seperti biasa.
@@ -355,7 +377,30 @@ private fun DevMcpScreen() {
                 state = pagerState,
                 modifier = Modifier.weight(1f),
                 beyondViewportPageCount = 1,
+                flingBehavior = PagerDefaults.flingBehavior(
+                    state = pagerState,
+                    snapAnimationSpec = spring(
+                        dampingRatio = 0.86f,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                ),
             ) { page ->
+              Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        // Efek halaman smooth v0.7.2: fade + scale
+                        // ringan + parallax, transform/alpha saja.
+                        val offset = (pagerState.currentPage - page) +
+                            pagerState.currentPageOffsetFraction
+                        val distance = kotlin.math.abs(offset).coerceIn(0f, 1f)
+                        alpha = 1f - 0.35f * distance
+                        val scale = 1f - 0.045f * distance
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offset * 36.dp.toPx()
+                    },
+              ) {
                 when (Tab.entries[page]) {
                     Tab.DASHBOARD -> com.arbdevai.devmcp.ui.DashboardTab(
                         status = status,
@@ -472,70 +517,142 @@ private fun DevMcpScreen() {
                         onSettingsImported = { reloadSettingsFromStore() },
                     )
                 }
+              }
             }
-
-            TabBar(tab, logErrorBadge) { goToTab(it) }
+            TabBar(pagerState, logErrorBadge) { goToTab(it) }
         }
     }
 }
 
 @Composable
-private fun TabBar(current: Tab, logErrorBadge: Boolean, onSelect: (Tab) -> Unit) {
-    // Inset gesture bar sistem + target sentuh besar (v0.7.1).
-    Column(modifier = Modifier.navigationBarsPadding()) {
-        HorizontalDivider(color = DividerColor)
-        Row(modifier = Modifier.fillMaxWidth()) {
-            Tab.entries.forEach { item ->
-                val active = item == current
-                val color = if (active) Lime else LogDim
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onSelect(item) }
-                        .padding(vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Box {
-                        Icon(
-                            painter = painterResource(item.iconRes),
-                            contentDescription = item.label,
-                            tint = color,
-                            modifier = Modifier.size(26.dp),
+private fun TabBar(
+    pagerState: PagerState,
+    logErrorBadge: Boolean,
+    onSelect: (Tab) -> Unit,
+) {
+    // Navbar floating pill modern v0.7.2 (keluhan user: kuno).
+    // Indikator pill ungu bergerak mengikuti posisi pager persis,
+    // termasuk saat jari menggeser setengah halaman.
+    val palette = com.arbdevai.devmcp.ui.Palette
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(start = 4.dp, end = 4.dp, top = 10.dp, bottom = 12.dp),
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .shadow(
+                    elevation = 18.dp,
+                    shape = RoundedCornerShape(999.dp),
+                    ambientColor = Color(0xFF6D28FF).copy(alpha = 0.45f),
+                    spotColor = Color(0xFF6D28FF).copy(alpha = 0.55f),
+                )
+                .clip(RoundedCornerShape(999.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            Color(0xFF1E1A52).copy(alpha = 0.92f),
+                            Color(0xFF120F38).copy(alpha = 0.92f),
                         )
-                        if (item == Tab.LOG && logErrorBadge) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(9.dp)
-                                    .background(
-                                        com.arbdevai.devmcp.ui.Palette.Pink,
-                                        RoundedCornerShape(50),
-                                    ),
-                            )
-                        }
+                    )
+                )
+                .border(
+                    1.dp,
+                    Brush.linearGradient(
+                        listOf(
+                            Color(0xFF5B4BC4).copy(alpha = 0.8f),
+                            Color(0xFF2A2470).copy(alpha = 0.8f),
+                        )
+                    ),
+                    RoundedCornerShape(999.dp),
+                )
+                .padding(6.dp),
+        ) {
+            val itemWidth = maxWidth / Tab.entries.size
+            val density = LocalDensity.current
+            // Indikator aktif yang meluncur mengikuti pager.
+            Box(
+                modifier = Modifier
+                    .offset {
+                        val position = pagerState.currentPage +
+                            pagerState.currentPageOffsetFraction
+                        IntOffset(
+                            x = with(density) { (itemWidth * position).roundToPx() },
+                            y = 0,
+                        )
                     }
-                    Text(
-                        item.label,
-                        color = color,
-                        fontSize = 11.5.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                    )
-                    Box(
+                    .width(itemWidth)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(palette.PurpleDeep, palette.Purple)
+                        )
+                    ),
+            )
+            Row(modifier = Modifier.fillMaxSize()) {
+                Tab.entries.forEachIndexed { index, item ->
+                    val distance = kotlin.math.abs(
+                        (pagerState.currentPage +
+                            pagerState.currentPageOffsetFraction) - index
+                    ).coerceIn(0f, 1f)
+                    val active = distance < 0.5f
+                    Column(
                         modifier = Modifier
-                            .width(26.dp)
-                            .height(3.dp)
-                            .background(
-                                if (active) Lime else Color.Transparent,
-                                RoundedCornerShape(999.dp),
-                            ),
-                    )
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clickable(
+                                interactionSource = remember {
+                                    MutableInteractionSource()
+                                },
+                                indication = null,
+                            ) { onSelect(item) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Box {
+                            Icon(
+                                painter = painterResource(item.iconRes),
+                                contentDescription = item.label,
+                                tint = if (active) Color.White else palette.TextDim,
+                                modifier = Modifier
+                                    .size(23.dp)
+                                    .graphicsLayer {
+                                        val scale = 1f + 0.12f * (1f - distance)
+                                        scaleX = scale
+                                        scaleY = scale
+                                    },
+                            )
+                            if (item == Tab.LOG && logErrorBadge) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(9.dp)
+                                        .background(palette.Pink, RoundedCornerShape(50)),
+                                )
+                            }
+                        }
+                        // Label hanya tampil di pill aktif, memudar
+                        // mengikuti geseran pager.
+                        Text(
+                            item.label,
+                            color = Color.White,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier.graphicsLayer {
+                                alpha = (1f - distance * 1.6f).coerceIn(0f, 1f)
+                            },
+                        )
+                    }
                 }
             }
         }
     }
 }
-
 
 /** Daftar job background terakhir + tombol Stop (v0.3.4). */
 @Composable

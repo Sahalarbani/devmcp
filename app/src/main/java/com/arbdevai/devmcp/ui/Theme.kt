@@ -51,6 +51,16 @@ object Palette {
         )
     val cardBrush: Brush
         get() = Brush.linearGradient(listOf(CardTop, CardBottom))
+
+    /** Border kartu gradasi ungu halus (v0.7.2, tanpa garis aksen kasar). */
+    val cardBorderBrush: Brush
+        get() = Brush.linearGradient(
+            listOf(
+                Color(0xFF4A3FA3).copy(alpha = 0.85f),
+                CardBorder,
+                Color(0xFF1B1850),
+            )
+        )
 }
 
 /** Kartu ungu tua membulat gaya referensi. */
@@ -70,7 +80,7 @@ fun DashCard(
             )
             .clip(RoundedCornerShape(20.dp))
             .background(Palette.cardBrush)
-            .border(1.dp, Palette.CardBorder, RoundedCornerShape(20.dp))
+            .border(1.dp, Palette.cardBorderBrush, RoundedCornerShape(20.dp))
             .padding(14.dp),
     ) {
         content()

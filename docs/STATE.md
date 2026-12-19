@@ -2,6 +2,24 @@
 
 ## Status
 
+- v0.7.2 (vc24): poles tiga keluhan user dari screenshot v0.7.1
+  ("udah bagus tapi card lu jelek ada garis hijau dan navbar lu
+  kuno dan animasi perpindahan halaman kaku kurang smooth").
+  Garis aksen hijau vertikal hero DIHAPUS; status cukup pill
+  Tunnel Online + glow hijau samar di pill + border kartu
+  gradasi ungu halus (Palette.cardBorderBrush, dipakai DashCard
+  + hero, shadow konsisten). Navbar floating pill melayang:
+  margin, radius penuh, latar ungu gelap semi-transparan +
+  stroke gradasi + shadow ungu, indikator pill ungu menyala
+  bergerak mengikuti posisi pager persis (termasuk geser
+  setengah), label hanya di pill aktif memudar mengikuti
+  geseran, ikon nonaktif redup, inset gesture bar tetap.
+  Animasi halaman smooth: pager spring physics (snap +
+  animateScrollToPage damping 0.86 stiffness MediumLow) +
+  efek halaman fade/scale ringan/parallax transform-alpha saja
+  (aman Helio G35, tanpa blur runtime); back ke Dashboard ikut
+  spring yang sama. Ring gauge sudah animateFloatAsState sejak
+  v0.7.0. Nol regresi fungsi/setting/gerbang/gestur.
 - v0.7.1 (vc23): poles visual ke referensi + gestur (keluhan user
   2026-12-20 membandingkan screenshot v0.7.0 dengan referensi:
   tidak pakai library, aset dekorasi tidak di-generate, gestur

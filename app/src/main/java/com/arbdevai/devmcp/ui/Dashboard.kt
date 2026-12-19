@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -598,30 +599,29 @@ private fun HeroCard(status: ServerStatus, uptimeTodayMs: Long, nowMs: Long) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .shadow(
+                elevation = 16.dp,
+                shape = RoundedCornerShape(20.dp),
+                ambientColor = Color(0xFF6D28FF).copy(alpha = 0.35f),
+                spotColor = Color(0xFF6D28FF).copy(alpha = 0.45f),
+            )
             .clip(RoundedCornerShape(20.dp))
             .background(Palette.cardBrush)
-            .border(1.dp, Palette.CardBorder, RoundedCornerShape(20.dp)),
+            .border(1.dp, Palette.cardBorderBrush, RoundedCornerShape(20.dp)),
     ) {
-        // Garis aksen hijau kiri (referensi).
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .width(6.dp)
-                .height(190.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            if (connected) Palette.Green else Palette.TextDim,
-                            if (connected) Color(0xFF00BFA5) else Palette.TextDim,
-                        )
-                    )
-                ),
-        )
-        Column(modifier = Modifier.padding(start = 20.dp, end = 14.dp, top = 14.dp, bottom = 14.dp)) {
+        // v0.7.2: tanpa garis aksen hijau kasar (keluhan user);
+        // status cukup pill + glow samar + border gradasi ungu.
+        Column(modifier = Modifier.padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 14.dp)) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         modifier = Modifier
+                            .shadow(
+                                elevation = if (connected) 10.dp else 0.dp,
+                                shape = RoundedCornerShape(999.dp),
+                                ambientColor = Palette.Green.copy(alpha = 0.45f),
+                                spotColor = Palette.Green.copy(alpha = 0.55f),
+                            )
                             .clip(RoundedCornerShape(999.dp))
                             .background(
                                 if (connected) Color(0xFF063D24) else Color(0xFF2A2752)
