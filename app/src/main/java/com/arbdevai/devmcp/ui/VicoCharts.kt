@@ -19,7 +19,7 @@ import com.patrykandpatrick.vico.compose.cartesian.rememberVicoScrollState
 import com.patrykandpatrick.vico.compose.cartesian.rememberVicoZoomState
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLine
 import com.patrykandpatrick.vico.compose.common.fill
-import com.patrykandpatrick.vico.compose.common.shader.verticalGradient
+import com.patrykandpatrick.vico.core.common.shader.ShaderProvider
 import com.patrykandpatrick.vico.compose.common.component.rememberLineComponent
 
 /**
@@ -55,7 +55,7 @@ fun AreaChartVico(
                         fill = LineCartesianLayer.LineFill.single(fill(downColor)),
                         areaFill = LineCartesianLayer.AreaFill.single(
                             fill(
-                                verticalGradient(
+                                ShaderProvider.verticalGradient(
                                     listOf(
                                         downColor.copy(alpha = 0.38f),
                                         downColor.copy(alpha = 0.02f),
@@ -70,7 +70,7 @@ fun AreaChartVico(
                         fill = LineCartesianLayer.LineFill.single(fill(upColor)),
                         areaFill = LineCartesianLayer.AreaFill.single(
                             fill(
-                                verticalGradient(
+                                ShaderProvider.verticalGradient(
                                     listOf(
                                         upColor.copy(alpha = 0.34f),
                                         upColor.copy(alpha = 0.02f),
@@ -116,7 +116,7 @@ fun SparklineVico(
                         ),
                         areaFill = LineCartesianLayer.AreaFill.single(
                             fill(
-                                verticalGradient(
+                                ShaderProvider.verticalGradient(
                                     listOf(
                                         color.copy(alpha = 0.32f),
                                         Color.Transparent,
@@ -157,7 +157,7 @@ fun BarChartVico(
                 columnProvider = ColumnCartesianLayer.ColumnProvider.series(
                     rememberLineComponent(
                         fill = fill(
-                            verticalGradient(
+                            ShaderProvider.verticalGradient(
                                 listOf(color, color.copy(alpha = 0.45f))
                             )
                         ),
