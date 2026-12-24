@@ -81,14 +81,25 @@ jobs:
           path: app/build/outputs/apk/release/DevMCP-v${{ env.APP_VERSION }}.apk
           if-no-files-found: error
 
-      - name: Publish release (commit diawali "Release v")
-        if: startsWith(github.event.head_commit.message, 'Release v')
+      # Rilis diterbitkan bila versi ini belum punya release (versi
+      # baru selalu terbit, commit tidak perlu diawali "Release v"),
+      # atau commit diawali "Release v" untuk menerbitkan ulang.
+      # Push biasa dengan versi yang sudah rilis TIDAK menimpa asset.
+      - name: Publish release (versi baru atau commit "Release v")
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAD_MSG: ${{ github.event.head_commit.message }}
         run: |
           APK="app/build/outputs/apk/release/DevMCP-v$APP_VERSION.apk"
           if gh release view "v$APP_VERSION" >/dev/null 2>&1; then
-            gh release upload "v$APP_VERSION" "$APK" --clobber
+            case "$HEAD_MSG" in
+              "Release v"*)
+                gh release upload "v$APP_VERSION" "$APK" --clobber
+                ;;
+              *)
+                echo "Release v$APP_VERSION sudah ada, asset tidak ditimpa."
+                ;;
+            esac
           else
             gh release create "v$APP_VERSION" "$APK" \
               --title "DevMCP v$APP_VERSION" \
