@@ -2,6 +2,21 @@
 
 ## Status
 
+- v0.7.4 (vc26): perbaikan discovery ADB wireless sesudah kejadian
+  vivo V2310 2026-12-24 (pairing terdeteksi + berhasil 2x, port
+  connect tidak pernah terdeteksi, user terpaksa isi manual).
+  AdbDiscovery sekarang mencatat semua peristiwa found/lost/resolve
+  mentah (dulu ConnectDisc kosong total di log, tidak bisa
+  dibedakan layanan tidak ditemukan vs resolve gagal), resolve
+  diantre satu-satu dengan listener baru per percobaan + retry
+  backoff 1/2/4/8 detik + watchdog timeout 10 detik + generation
+  guard callback sesi lama, MulticastLock dilepas di semua jalur
+  berhenti/gagal (dulu bocor). Sesudah pairing berhasil, discovery
+  connect di-restart sekali untuk query ulang lalu ditunggu maks
+  15 detik (dulu hanya menunggu StateFlow 8 detik). CI hijau;
+  belum terbukti di HP — tes: update in-app, nyalakan discovery,
+  pairing HP lain, port connect ketemu otomatis atau baca log
+  ConnectDisc baru.
 - v0.7.3 (vc25): transisi halaman diperbaiki (screenshot user
   v0.7.2: halaman sebelah bocor ngintip dari tepi kanan saat
   geser, animasi menyamping dinilai kuno). Penyebab dari code:

@@ -115,4 +115,34 @@ class AdbDiscoveryTest {
         assertNull(adbResolveRetryDelayMs(0))
         assertNull(adbResolveRetryDelayMs(-1))
     }
+
+    @Test
+    fun `restart discovery sesudah pairing hanya bila perlu`() {
+        // Kejadian vivo 2026-12-24: sesudah pairing port connect
+        // belum ketemu, menunggu StateFlow 8 detik tidak cukup —
+        // discovery harus di-restart sekali untuk query ulang.
+        assertTrue(
+            shouldRestartAdbDiscovery(null, "192.168.1.3", true)
+        )
+        assertTrue(
+            shouldRestartAdbDiscovery(
+                DiscoveredAdbService("192.168.1.9", 35263),
+                "192.168.1.3",
+                true,
+            )
+        )
+        // Sudah ketemu untuk host yang sama: tidak restart.
+        assertFalse(
+            shouldRestartAdbDiscovery(
+                DiscoveredAdbService("192.168.1.3", 33661),
+                "192.168.1.3",
+                true,
+            )
+        )
+        // Saklar discovery user mati: jangan nyalakan diam-diam.
+        assertFalse(
+            shouldRestartAdbDiscovery(null, "192.168.1.3", false)
+        )
+        assertFalse(shouldRestartAdbDiscovery(null, "", true))
+    }
 }

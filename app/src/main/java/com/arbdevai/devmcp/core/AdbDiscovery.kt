@@ -425,6 +425,72 @@ class AdbServiceDiscovery(
             null
         }
     }
+
+    /** True bila discovery sedang jalan (saklar user menyala).
+     *  Restart sesudah pairing hanya boleh bila ini true — saklar
+     *  mati berarti user memang tidak mau discovery jalan. */
+    val isDiscovering: Boolean
+        get() = discovering
+
+    /**
+     * Restart discovery sekali: stop lalu start dengan listener
+     * baru, hasil deteksi lama dibuang. Dipakai sesudah pairing
+     * berhasil bila port connect belum ketemu — pengumuman mDNS
+     * connect bisa terlewat sebelum discovery mulai dan
+     * NsdManager tidak memutarnya ulang, jadi menunggu StateFlow
+     * saja (awaitFor lama, 8 detik) tidak mengubah apa-apa
+     * (kejadian vivo 2026-12-24). Query baru memaksa layanan
+     * yang masih mengiklankan diri ditemukan lagi.
+     *
+     * Hanya bila discovery sedang jalan; mengembalikan false bila
+     * saklar user mati (tidak menyalakan discovery diam-diam).
+     * Harus dipanggil dari main thread, sama seperti start/stop.
+     */
+    fun restart(): Boolean {
+        if (!discovering) return false
+        AdbLog.i(logTag, "Discovery di-restart untuk query ulang")
+        stop()
+        _discovered.value = null
+        discoveredServiceName = null
+        resolveFailures.clear()
+        start()
+        return discovering
+    }
+
+    /**
+     * Sesudah pairing: bila layanan untuk [host] belum ketemu dan
+     * discovery jalan, restart sekali lalu tunggu sampai
+     * [timeoutMillis]. Bila sudah ketemu, langsung kembalikan
+     * tanpa restart. Bila discovery mati (saklar user), hanya
+     * menunggu nilai yang sudah ada — tidak menyalakan sendiri.
+     */
+    suspend fun restartAndAwaitFor(
+        host: String,
+        timeoutMillis: Long,
+    ): DiscoveredAdbService? {
+        val current = _discovered.value
+        if (current != null && sameAdbHost(current.host, host)) {
+            return current
+        }
+        if (shouldRestartAdbDiscovery(current, host, discovering)) {
+            restart()
+        }
+        return awaitFor(host, timeoutMillis)
+    }
+}
+
+/**
+ * Keputusan restart discovery sesudah pairing: restart hanya bila
+ * discovery sedang jalan (saklar user menyala) dan layanan yang
+ * terdeteksi sekarang bukan untuk host yang baru di-pair.
+ */
+fun shouldRestartAdbDiscovery(
+    discovered: DiscoveredAdbService?,
+    host: String,
+    discovering: Boolean,
+): Boolean {
+    if (!discovering || host.isBlank()) return false
+    return discovered == null || !sameAdbHost(discovered.host, host)
 }
 
 /**

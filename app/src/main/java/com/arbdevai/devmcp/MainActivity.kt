@@ -1907,7 +1907,12 @@ private fun AdbWirelessCard() {
                         error = false,
                         nearDevices = false,
                     )
-                    val found = connectDiscovery.awaitFor(targetHost, 8_000)
+                    // Restart discovery connect sekali + tunggu:
+                    // pengumuman mDNS bisa terlewat sebelum
+                    // discovery mulai dan tidak diputar ulang,
+                    // menunggu saja tidak cukup (vivo 2026-12-24).
+                    val found = connectDiscovery
+                        .restartAndAwaitFor(targetHost, 15_000)
                     port = found?.port ?: knownConnectPort(targetHost)
                 }
                 if (port == null) {
