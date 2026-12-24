@@ -101,4 +101,18 @@ class AdbDiscoveryTest {
         assertFalse(sameAdbHost("192.168.1.5", "192.168.1.9"))
         assertFalse(sameAdbHost("", "192.168.1.5"))
     }
+
+    @Test
+    fun `retry resolve backoff lalu berhenti`() {
+        // Kejadian vivo 2026-12-24: resolve gagal tidak pernah
+        // dicoba lagi karena NsdManager tidak memanggil ulang
+        // onServiceFound untuk layanan yang sama.
+        assertEquals(1_000L, adbResolveRetryDelayMs(1))
+        assertEquals(2_000L, adbResolveRetryDelayMs(2))
+        assertEquals(4_000L, adbResolveRetryDelayMs(3))
+        assertEquals(8_000L, adbResolveRetryDelayMs(4))
+        assertNull(adbResolveRetryDelayMs(5))
+        assertNull(adbResolveRetryDelayMs(0))
+        assertNull(adbResolveRetryDelayMs(-1))
+    }
 }

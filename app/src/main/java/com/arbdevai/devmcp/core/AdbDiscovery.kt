@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,6 +44,16 @@ data class DiscoveredAdbService(
  *
  * Discovery hanya jalan selama form ADB tampil di layar
  * (start/stop dari DisposableEffect), bukan background permanen.
+ *
+ * Perbaikan 2026-12-24 (vivo V2310: pairing terdeteksi + berhasil
+ * 2x, connect tidak pernah terdeteksi, user terpaksa isi port
+ * manual): semua peristiwa found/lost/resolve dicatat apa adanya
+ * supaya "tidak pernah ditemukan" bisa dibedakan dari "ditemukan
+ * tapi resolve gagal"; resolve diantre satu-satu dengan listener
+ * baru per percobaan dan di-retry backoff (NsdManager tidak
+ * memanggil ulang onServiceFound untuk layanan yang sama, jadi
+ * resolve gagal tanpa retry = buta permanen); MulticastLock
+ * dilepas di semua jalur berhenti/gagal.
  */
 class AdbServiceDiscovery(
     context: Context,
@@ -54,11 +66,35 @@ class AdbServiceDiscovery(
         appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
     private val _discovered = MutableStateFlow<DiscoveredAdbService?>(null)
     val discovered: StateFlow<DiscoveredAdbService?> = _discovered.asStateFlow()
+
+    /** Semua state di bawah hanya disentuh di main thread: callback
+     *  NsdManager diposting ke handler ini, start/stop dari Compose
+     *  juga di main thread. */
+    private val handler = Handler(Looper.getMainLooper())
     private var discovering = false
+
+    /** Naik tiap start/stop: callback sesi lama (stop asinkron,
+     *  toggle cepat) diabaikan, tidak menimpa sesi baru. */
+    private var generation = 0
+    private var discoveryListener: NsdManager.DiscoveryListener? = null
 
     /** Nama layanan yang sedang ditampilkan di _discovered — dipakai
      *  membedakan "layanan ini hilang" dari "layanan lain masih ada". */
     private var discoveredServiceName: String? = null
+
+    /** Antrean resolve: NsdManager hanya mengizinkan satu resolve
+     *  aktif, jadi layanan yang ditemukan di-resolve bergantian,
+     *  bukan bersamaan dengan listener yang sama. */
+    private val resolveQueue = ArrayDeque<NsdServiceInfo>()
+    private var resolving = false
+
+    /** Token percobaan resolve aktif: watchdog timeout dan callback
+     *  telat dibedakan dari percobaan berikutnya dengan token ini. */
+    private var resolveToken = 0
+
+    /** Jumlah resolve gagal berturut-turut per nama layanan, untuk
+     *  backoff retry. Direset saat resolve berhasil/layanan hilang. */
+    private val resolveFailures = mutableMapOf<String, Int>()
 
     /** Multicast lock selama discovery jalan: sebagian ROM membuang
      *  paket multicast mDNS saat WiFi hemat daya, discovery jadi
@@ -66,108 +102,300 @@ class AdbServiceDiscovery(
      *  menggagalkan discovery (pola DrxTool tanpa lock tetap jalan). */
     private var multicastLock: WifiManager.MulticastLock? = null
 
-    private val resolveListener = object : NsdManager.ResolveListener {
-        override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-            // Resolve bisa gagal sesaat (layanan baru muncul); discovery
-            // tetap jalan dan layanan yang sama akan ditemukan lagi.
-            AdbLog.d(logTag, "Resolve gagal (kode $errorCode), discovery lanjut")
+    private fun enqueueResolve(serviceInfo: NsdServiceInfo, gen: Int) {
+        if (gen != generation || !discovering) return
+        if (resolveQueue.any { it.serviceName == serviceInfo.serviceName }) {
+            return
         }
+        resolveQueue.addLast(serviceInfo)
+        processResolveQueue(gen)
+    }
 
-        override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-            @Suppress("DEPRECATION")
-            val host = serviceInfo.host?.hostAddress
-            val port = serviceInfo.port
-            if (host != null && port > 0) {
-                val previous = _discovered.value
-                _discovered.value = DiscoveredAdbService(
-                    host, port, System.currentTimeMillis()
+    private fun processResolveQueue(gen: Int) {
+        if (gen != generation || !discovering || resolving) return
+        val serviceInfo = resolveQueue.removeFirstOrNull() ?: return
+        resolving = true
+        val token = ++resolveToken
+        // Watchdog: callback resolve yang tidak pernah kembali
+        // (menggantung) tidak boleh menghentikan antrean selamanya.
+        handler.postDelayed({
+            if (gen == generation && resolving && token == resolveToken) {
+                resolving = false
+                resolveToken++
+                val failures =
+                    (resolveFailures[serviceInfo.serviceName] ?: 0) + 1
+                resolveFailures[serviceInfo.serviceName] = failures
+                AdbLog.e(
+                    logTag,
+                    "Resolve timeout: ${serviceInfo.serviceName} " +
+                        "(gagal ke-$failures)",
                 )
-                discoveredServiceName = serviceInfo.serviceName
-                // Hanya catat perubahan nyata, resolve berulang
-                // layanan yang sama tidak membanjiri log.
-                if (previous?.host != host || previous.port != port) {
+                val delayMs = adbResolveRetryDelayMs(failures)
+                if (delayMs != null && discovering) {
+                    handler.postDelayed(
+                        { enqueueResolve(serviceInfo, gen) },
+                        delayMs,
+                    )
+                }
+                processResolveQueue(gen)
+            }
+        }, 10_000L)
+        // Listener BARU per percobaan: memakai ulang satu listener
+        // untuk resolve bersamaan membuat resolve berikutnya gagal
+        // ALREADY_ACTIVE (audit 2026-12-24).
+        val listener = object : NsdManager.ResolveListener {
+            override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                handler.post {
+                    if (gen != generation || token != resolveToken) {
+                        return@post
+                    }
+                    resolving = false
+                    val failures =
+                        (resolveFailures[info.serviceName] ?: 0) + 1
+                    resolveFailures[info.serviceName] = failures
+                    val delayMs = adbResolveRetryDelayMs(failures)
                     AdbLog.d(
                         logTag,
-                        "Layanan ditemukan: $host:$port",
+                        "Resolve gagal: ${info.serviceName} " +
+                            "(kode $errorCode, gagal ke-$failures" +
+                            (if (delayMs != null) {
+                                ", retry ${delayMs}ms)"
+                            } else {
+                                ", retry habis)"
+                            }),
+                    )
+                    if (delayMs != null && discovering) {
+                        handler.postDelayed(
+                            { enqueueResolve(info, gen) },
+                            delayMs,
+                        )
+                    }
+                    processResolveQueue(gen)
+                }
+            }
+
+            override fun onServiceResolved(info: NsdServiceInfo) {
+                handler.post {
+                    if (gen != generation || token != resolveToken) {
+                        return@post
+                    }
+                    resolving = false
+                    @Suppress("DEPRECATION")
+                    val host = info.host?.hostAddress
+                    val port = info.port
+                    // Hasil mentah selalu dicatat, termasuk yang
+                    // tidak valid — dulu host null/port 0 dibuang
+                    // diam-diam sehingga tidak bisa didiagnosis.
+                    AdbLog.d(
+                        logTag,
+                        "Resolve hasil: ${info.serviceName} " +
+                            "host=$host port=$port",
+                    )
+                    if (host != null && port > 0) {
+                        resolveFailures.remove(info.serviceName)
+                        val previous = _discovered.value
+                        _discovered.value = DiscoveredAdbService(
+                            host, port, System.currentTimeMillis()
+                        )
+                        discoveredServiceName = info.serviceName
+                        if (previous?.host != host ||
+                            previous.port != port
+                        ) {
+                            AdbLog.d(
+                                logTag,
+                                "Layanan ditemukan: $host:$port",
+                            )
+                        }
+                    } else {
+                        // Host/port tidak valid diperlakukan seperti
+                        // resolve gagal: retry terbatas, bukan dibuang.
+                        val failures =
+                            (resolveFailures[info.serviceName] ?: 0) + 1
+                        resolveFailures[info.serviceName] = failures
+                        val delayMs = adbResolveRetryDelayMs(failures)
+                        if (delayMs != null && discovering) {
+                            handler.postDelayed(
+                                { enqueueResolve(info, gen) },
+                                delayMs,
+                            )
+                        }
+                    }
+                    processResolveQueue(gen)
+                }
+            }
+        }
+        try {
+            @Suppress("DEPRECATION")
+            nsdManager.resolveService(serviceInfo, listener)
+        } catch (e: Exception) {
+            resolving = false
+            AdbLog.e(
+                logTag,
+                "Resolve ${serviceInfo.serviceName} melempar: " +
+                    "${e.message}",
+            )
+            processResolveQueue(gen)
+        }
+    }
+
+    private fun newDiscoveryListener(
+        gen: Int,
+    ): NsdManager.DiscoveryListener =
+        object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(type: String) {
+                handler.post {
+                    if (gen == generation) {
+                        AdbLog.d(logTag, "Discovery mulai: $type")
+                    }
+                }
+            }
+
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                handler.post {
+                    if (gen != generation) return@post
+                    // Dicatat SELALU: tanpa ini "layanan tidak pernah
+                    // ditemukan" dan "ditemukan tapi resolve gagal"
+                    // tidak bisa dibedakan di log (kejadian vivo
+                    // 2026-12-24: ConnectDisc kosong total).
+                    AdbLog.d(
+                        logTag,
+                        "Layanan terdeteksi: " +
+                            "${serviceInfo.serviceName} " +
+                            "(${serviceInfo.serviceType}), resolve...",
+                    )
+                    enqueueResolve(serviceInfo, gen)
+                }
+            }
+
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                handler.post {
+                    if (gen != generation) return@post
+                    AdbLog.d(
+                        logTag,
+                        "Layanan hilang terdeteksi: " +
+                            serviceInfo.serviceName,
+                    )
+                    resolveQueue.removeAll {
+                        it.serviceName == serviceInfo.serviceName
+                    }
+                    resolveFailures.remove(serviceInfo.serviceName)
+                    // Hanya hapus kalau layanan yang hilang adalah
+                    // yang sedang ditampilkan — layanan lain yang
+                    // masih ter-resolve tetap berlaku.
+                    if (serviceInfo.serviceName ==
+                        discoveredServiceName
+                    ) {
+                        val lost = _discovered.value
+                        _discovered.value = null
+                        discoveredServiceName = null
+                        AdbLog.d(
+                            logTag,
+                            "Layanan hilang: ${lost?.host}:" +
+                                "${lost?.port} (dialog tertutup/" +
+                                "port berubah)",
+                        )
+                    }
+                }
+            }
+
+            override fun onDiscoveryStopped(type: String) {
+                handler.post {
+                    if (gen != generation) return@post
+                    discovering = false
+                    discoveryListener = null
+                    releaseMulticastLock()
+                    AdbLog.d(logTag, "Discovery berhenti: $type")
+                }
+            }
+
+            override fun onStartDiscoveryFailed(
+                type: String,
+                errorCode: Int,
+            ) {
+                handler.post {
+                    if (gen != generation) return@post
+                    discovering = false
+                    discoveryListener = null
+                    // Dulu lock tidak dilepas di jalur ini dan stop()
+                    // sesudahnya return dini: lock bocor permanen.
+                    releaseMulticastLock()
+                    AdbLog.e(
+                        logTag,
+                        "Discovery gagal dimulai (kode $errorCode)",
+                    )
+                }
+            }
+
+            override fun onStopDiscoveryFailed(
+                type: String,
+                errorCode: Int,
+            ) {
+                handler.post {
+                    if (gen != generation) return@post
+                    discovering = false
+                    discoveryListener = null
+                    releaseMulticastLock()
+                    AdbLog.e(
+                        logTag,
+                        "Discovery gagal dihentikan (kode $errorCode)",
                     )
                 }
             }
         }
-    }
-
-    private val discoveryListener = object : NsdManager.DiscoveryListener {
-        override fun onDiscoveryStarted(type: String) {}
-
-        override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-            try {
-                @Suppress("DEPRECATION")
-                nsdManager.resolveService(serviceInfo, resolveListener)
-            } catch (_: Exception) {
-            }
-        }
-
-        override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-            // Hanya hapus kalau layanan yang hilang adalah yang sedang
-            // ditampilkan — layanan lain yang masih ter-resolve tetap
-            // berlaku.
-            if (serviceInfo.serviceName == discoveredServiceName) {
-                val lost = _discovered.value
-                _discovered.value = null
-                discoveredServiceName = null
-                AdbLog.d(
-                    logTag,
-                    "Layanan hilang: ${lost?.host}:${lost?.port} " +
-                        "(dialog tertutup/port berubah)",
-                )
-            }
-        }
-
-        override fun onDiscoveryStopped(type: String) {
-            discovering = false
-        }
-
-        override fun onStartDiscoveryFailed(type: String, errorCode: Int) {
-            discovering = false
-            AdbLog.e(logTag, "Discovery gagal dimulai (kode $errorCode)")
-        }
-
-        override fun onStopDiscoveryFailed(type: String, errorCode: Int) {
-            discovering = false
-        }
-    }
 
     fun start() {
         if (discovering) return
         discovering = true
+        generation++
+        val gen = generation
+        resolveQueue.clear()
+        resolving = false
         try {
-            val wifi = appContext.getSystemService(WifiManager::class.java)
-            multicastLock = wifi?.createMulticastLock("devmcp-adb-discovery")
-                ?.apply {
-                    setReferenceCounted(false)
-                    acquire()
-                }
+            if (multicastLock == null) {
+                val wifi =
+                    appContext.getSystemService(WifiManager::class.java)
+                multicastLock =
+                    wifi?.createMulticastLock("devmcp-adb-discovery")
+                        ?.apply {
+                            setReferenceCounted(false)
+                            acquire()
+                        }
+            }
         } catch (_: Exception) {
             multicastLock = null
         }
         try {
+            val listener = newDiscoveryListener(gen)
+            discoveryListener = listener
             nsdManager.discoverServices(
                 serviceType,
                 NsdManager.PROTOCOL_DNS_SD,
-                discoveryListener,
+                listener,
             )
             AdbLog.d(logTag, "Mencari layanan $serviceType...")
         } catch (e: Exception) {
             discovering = false
+            discoveryListener = null
             releaseMulticastLock()
             AdbLog.e(logTag, "Discovery gagal: ${e.message}")
         }
     }
 
     fun stop() {
-        if (!discovering) return
-        try {
-            nsdManager.stopServiceDiscovery(discoveryListener)
-        } catch (_: Exception) {
+        // Selalu bersihkan, walau discovering sudah false karena
+        // callback gagal/berhenti: dulu return dini di sini yang
+        // membuat MulticastLock bocor.
+        generation++
+        handler.removeCallbacksAndMessages(null)
+        resolveQueue.clear()
+        resolving = false
+        val listener = discoveryListener
+        discoveryListener = null
+        if (discovering && listener != null) {
+            try {
+                nsdManager.stopServiceDiscovery(listener)
+            } catch (_: Exception) {
+            }
         }
         discovering = false
         releaseMulticastLock()
@@ -197,6 +425,21 @@ class AdbServiceDiscovery(
             null
         }
     }
+}
+
+/**
+ * Jeda retry resolve sesudah kegagalan ke-[failures] (1-based):
+ * 1 dtk, 2 dtk, 4 dtk, 8 dtk, lalu berhenti (null) supaya layanan
+ * yang memang mati tidak di-resolve selamanya. Retry wajib ada
+ * karena NsdManager tidak memanggil ulang onServiceFound untuk
+ * layanan yang sama selama discovery berjalan.
+ */
+fun adbResolveRetryDelayMs(failures: Int): Long? = when (failures) {
+    1 -> 1_000L
+    2 -> 2_000L
+    3 -> 4_000L
+    4 -> 8_000L
+    else -> null
 }
 
 /** Dua host dianggap sama kalau alamatnya sama setelah dibersihkan
