@@ -50,6 +50,9 @@ import org.xmlpull.v1.XmlPullParser
  * v0.4.1: device (torch/volume/brightness/lock, total 34 tool).
  * v0.6.0: overlay (panel arahan melayang + antrean balasan user,
  * total 35 tool).
+ * v0.7.5: indikator kendali layar (pill + ripple) otomatis hanya
+ * untuk aksi yang memerlukan layar; overlay action session_end
+ * menutup sesi layar. Total tetap 35 tool.
  */
 class Tools(
     private val context: Context,
@@ -508,10 +511,10 @@ class Tools(
         ),
         ToolDef(
             name = "overlay",
-            description = "Panel arahan melayang di atas aplikasi lain (mis. saat user di Roblox Studio Lite). action 'show' {message?, code?}: tampilkan panel (membuka dari gelembung) dan opsional sekalian set arahan/code. action 'set_message' {message, code?}: kirim arahan baru; panel ditampilkan bila belum tampil, bila sedang minimized tetap jadi gelembung dengan badge arahan baru. code kosong (\"\") membersihkan code, code tidak diisi = code lama dipertahankan; tombol Salin code di panel menyalin code saat user mengetuknya. action 'hide': sembunyikan panel + gelembung (arahan/code tetap tersimpan). action 'replies' {drain? default true}: baca antrean balasan user dari panel (tombol cepat Udah/Bingung/Error dan teks bebas); drain=true mengosongkan antrean sesudah dibaca. action 'clear_replies': kosongkan antrean tanpa membaca. action 'status': izin overlay, panel tampil/minimized, ada arahan/code, badge unread, jumlah balasan menunggu. Izin tampil di atas aplikasi lain harus diaktifkan user dulu di DevMCP tab Pengaturan > Panel arahan; show tanpa izin = error jelas. Isi arahan/code/balasan tidak masuk log, hanya panjangnya.",
+            description = "Panel arahan melayang di atas aplikasi lain (mis. saat user di Roblox Studio Lite). action 'show' {message?, code?}: tampilkan panel (membuka dari gelembung) dan opsional sekalian set arahan/code. action 'set_message' {message, code?}: kirim arahan baru; panel ditampilkan bila belum tampil, bila sedang minimized tetap jadi gelembung dengan badge arahan baru. code kosong (\"\") membersihkan code, code tidak diisi = code lama dipertahankan; tombol Salin code di panel menyalin code saat user mengetuknya. action 'hide': sembunyikan panel + gelembung (arahan/code tetap tersimpan). action 'replies' {drain? default true}: baca antrean balasan user dari panel (tombol cepat Udah/Bingung/Error dan teks bebas); drain=true mengosongkan antrean sesudah dibaca. action 'clear_replies': kosongkan antrean tanpa membaca. action 'status': izin overlay, panel tampil/minimized, ada arahan/code, badge unread, jumlah balasan menunggu, keadaan indikator kendali layar. action 'session_end': tutup sesi kendali layar sekarang (pill indikator berubah Selesai/HP bebas lalu hilang); WAJIB dipanggil sesudah selesai kerja yang memakai layar HP user. Indikator pill+ripple tampil otomatis hanya saat tool memerlukan layar (input, ui_tap, app launch, screencap, screenrecord, ui_dump/ui_find, device lock, wake on); kerja latar belakang tidak memunculkan indikator. User bisa menjeda kendali layar dengan tap pill: selama jeda tool layar ditolak dengan pesan jelas, tool latar belakang tetap jalan. Izin tampil di atas aplikasi lain harus diaktifkan user dulu di DevMCP tab Pengaturan > Panel arahan; show tanpa izin = error jelas. Isi arahan/code/balasan tidak masuk log, hanya panjangnya.",
             inputSchema = schema(
                 properties = mapOf(
-                    "action" to prop("string", "\"show\", \"hide\", \"set_message\", \"replies\", \"clear_replies\" atau \"status\""),
+                    "action" to prop("string", "\"show\", \"hide\", \"set_message\", \"replies\", \"clear_replies\", \"status\" atau \"session_end\""),
                     "message" to prop("string", "show/set_message: teks arahan untuk user, maks 20000 karakter"),
                     "code" to prop("string", "show/set_message: code yang bisa disalin user lewat tombol Salin code, maks 100000 karakter; string kosong membersihkan code"),
                     "drain" to prop("boolean", "replies: true (default) = antrean dikosongkan sesudah dibaca; false = hanya mengintip"),
@@ -529,6 +532,10 @@ class Tools(
         // sekali, koneksi yang sudah dibuka UI tetap bisa dipakai tool.
         AdbWirelessManager.init(context)
         OverlayStore.init(context)
+        // Guard rotasi mencatat ke commands.log lewat callback ini.
+        com.arbdevai.devmcp.ScreenIndicator.commandLogger = { line ->
+            commandLog.logNote(line)
+        }
     }
 
     fun listJson(): JSONArray {
@@ -561,11 +568,94 @@ class Tools(
         // gerbang keamanan: tetap perintah yang masuk.
         val count = settings.recordToolCall()
         ServerState.update { it.copy(toolCallsToday = count) }
+        // Indikator kendali layar (v0.7.5): hanya tool yang
+        // memerlukan layar HP user (klasifikasi murni
+        // screenActionLabel). Kerja latar belakang label-nya
+        // null dan tidak menyentuh indikator sama sekali.
+        // Jalur exec mentah juga diklasifikasi: agen sering
+        // memakai exec berisi input tap/am start/screencap dll,
+        // indikator tidak boleh bocor di jalur itu.
+        val execAction = if (name == "exec" || name == "exec_bg") {
+            classifyExecCommand(args.optString("command", ""))
+        } else {
+            null
+        }
+        val screenLabel = screenActionLabel(
+            name, args.optString("action", "")
+        ) ?: execAction?.label
         return try {
             checkAllowed(name, args)
-            val result = tool.handler(args)
-            StatsStore.recordTool(name, error = false)
-            result
+            if (screenLabel != null &&
+                com.arbdevai.devmcp.ScreenIndicator.isPaused()
+            ) {
+                commandLog.logNote(
+                    "peringatan: tool $name tidak dijalankan, kendali " +
+                        "layar sedang dijeda user lewat pill indikator"
+                )
+                throw ToolException(
+                    "tool '$name' ditolak: kendali layar sedang " +
+                        "dijeda oleh user (user mengetuk pill " +
+                        "indikator di layar HP). Ini keputusan user, " +
+                        "bukan error. Berhenti memakai layar, " +
+                        "kerjakan yang latar belakang saja, dan " +
+                        "tunggu user melanjutkan kendali layar " +
+                        "(tap pill lagi) atau menyuruhmu lanjut."
+                )
+            }
+            if (screenLabel != null) {
+                com.arbdevai.devmcp.ScreenIndicator
+                    .toolStarted(context, screenLabel)
+            }
+            if (execAction?.rotationChange == true) {
+                commandLog.logNote(
+                    "peringatan: exec mengubah setting rotasi layar " +
+                        "(terdeteksi dari command); rotasi akan " +
+                        "dikembalikan ke nilai awal sesi saat sesi " +
+                        "layar berakhir"
+                )
+            }
+            // Ripple koordinat dari exec input tap/swipe.
+            val execRippleX = execAction?.rippleX
+            val execRippleY = execAction?.rippleY
+            val execRippleX2 = execAction?.rippleX2
+            val execRippleY2 = execAction?.rippleY2
+            if (execRippleX != null && execRippleY != null) {
+                if (execRippleX2 != null && execRippleY2 != null) {
+                    com.arbdevai.devmcp.ScreenIndicator.swipeTrail(
+                        context,
+                        execRippleX, execRippleY,
+                        execRippleX2, execRippleY2,
+                        (execAction?.swipeDurationMs ?: 300),
+                    )
+                } else {
+                    com.arbdevai.devmcp.ScreenIndicator.ripple(
+                        context, execRippleX, execRippleY,
+                    )
+                }
+            }
+            // Screencap lewat exec sinkron: indikator sembunyi
+            // sesaat seperti tool screencap. exec_bg asinkron,
+            // tidak disembunyikan (job jalan di latar belakang).
+            val hideForExecCapture =
+                name == "exec" && execAction?.screencap == true
+            if (hideForExecCapture) {
+                com.arbdevai.devmcp.ScreenIndicator
+                    .hideForCapture(context)
+            }
+            try {
+                val result = tool.handler(args)
+                StatsStore.recordTool(name, error = false)
+                result
+            } finally {
+                if (hideForExecCapture) {
+                    com.arbdevai.devmcp.ScreenIndicator
+                        .restoreAfterCapture(context)
+                }
+                if (screenLabel != null) {
+                    com.arbdevai.devmcp.ScreenIndicator
+                        .toolFinished(context)
+                }
+            }
         } catch (e: Exception) {
             StatsStore.recordTool(name, error = true)
             throw e
@@ -652,7 +742,7 @@ class Tools(
         // mengubah keadaan; status dan replies tanpa drain = baca.
         // replies drain=true mengosongkan antrean = pengubah.
         "overlay" -> when (args.optString("action", "")) {
-            "status" -> false
+            "status", "session_end" -> false
             "replies" -> !(args.has("drain") && !args.isNull("drain") &&
                 !args.optBoolean("drain", true))
             else -> true
@@ -937,7 +1027,16 @@ class Tools(
             "if [ \$ec -eq 0 ]; then cp ${shellQuote(tmp)} ${shellQuote(captureDest.absolutePath)} " +
             "&& chmod 666 ${shellQuote(captureDest.absolutePath)}; ec=\$?; fi; " +
             "rm -f ${shellQuote(tmp)}; exit \$ec"
-        val result = RootExec.run(cmd, timeoutSec = 30)
+        // Indikator disembunyikan sesaat supaya screenshot
+        // verifikasi bersih; restore di finally walau capture
+        // gagal, lease sesi diperpanjang.
+        com.arbdevai.devmcp.ScreenIndicator.hideForCapture(context)
+        val result = try {
+            RootExec.run(cmd, timeoutSec = 30)
+        } finally {
+            com.arbdevai.devmcp.ScreenIndicator
+                .restoreAfterCapture(context)
+        }
         if (result.exitCode != 0) {
             throw ToolException(
                 "screencap gagal (exit ${result.exitCode}): ${result.stderr.trim()}"
@@ -1011,9 +1110,17 @@ class Tools(
         }
         val argv = mutableListOf("/system/bin/input")
         var textForLog: String? = null
+        // Koordinat untuk ripple indikator di titik sentuh persis.
+        var ripple: (() -> Unit)? = null
         when (action) {
             "tap" -> {
-                argv += listOf("tap", inputCoord(args, "x").toString(), inputCoord(args, "y").toString())
+                val x = inputCoord(args, "x")
+                val y = inputCoord(args, "y")
+                argv += listOf("tap", x.toString(), y.toString())
+                ripple = {
+                    com.arbdevai.devmcp.ScreenIndicator
+                        .ripple(context, x, y)
+                }
             }
             "swipe" -> {
                 val duration = if (args.has("duration") && !args.isNull("duration")) {
@@ -1024,12 +1131,20 @@ class Tools(
                 if (duration < 0 || duration > 60000) {
                     throw ToolException("duration harus 0..60000 ms")
                 }
+                val x1 = inputCoord(args, "x1")
+                val y1 = inputCoord(args, "y1")
+                val x2 = inputCoord(args, "x2")
+                val y2 = inputCoord(args, "y2")
                 argv += listOf(
                     "swipe",
-                    inputCoord(args, "x1").toString(), inputCoord(args, "y1").toString(),
-                    inputCoord(args, "x2").toString(), inputCoord(args, "y2").toString(),
+                    x1.toString(), y1.toString(),
+                    x2.toString(), y2.toString(),
                     duration.toString(),
                 )
+                ripple = {
+                    com.arbdevai.devmcp.ScreenIndicator
+                        .swipeTrail(context, x1, y1, x2, y2, duration)
+                }
             }
             "keyevent" -> {
                 if (!args.has("key") || args.isNull("key")) {
@@ -1049,6 +1164,9 @@ class Tools(
                 argv += listOf("text", text)
             }
         }
+        // Ripple ditampilkan sebelum sentuhan dieksekusi supaya
+        // user melihat titiknya, bukan sesudahnya.
+        ripple?.invoke()
         // Tiap argumen di-quote: teks apa pun tidak bisa jadi injeksi shell.
         val result = RootExec.run(argv.joinToString(" ") { shellQuote(it) }, timeoutSec = 15)
         if (action == "text") {
@@ -1321,6 +1439,8 @@ class Tools(
             ?: throw ToolException(
                 "elemen terpilih tidak punya bounds valid: ${node.bounds}"
             )
+        com.arbdevai.devmcp.ScreenIndicator
+            .ripple(context, center[0], center[1])
         val result = androidCmd(
             listOf("input", "tap", center[0].toString(), center[1].toString()), 15
         )
@@ -3068,6 +3188,17 @@ class Tools(
                     .put("replies", arr)
                     .put("pending", OverlayStore.pendingReplyCount())
             }
+            "session_end" -> {
+                val state = com.arbdevai.devmcp.ScreenIndicator
+                    .sessionEnd(context)
+                commandLog.logNote(
+                    "overlay session_end: sesi kendali layar " +
+                        "ditutup agen (keadaan $state)"
+                )
+                overlayStatusJson()
+                    .put("action", "session_end")
+                    .put("indicator_state", state)
+            }
             "clear_replies" -> {
                 val cleared = OverlayStore.clearReplies()
                 commandLog.logNote("overlay antrean balasan dikosongkan: $cleared")
@@ -3079,7 +3210,7 @@ class Tools(
             else -> throw ToolException(
                 "action overlay tidak dikenal: '$action'. Pakai " +
                     "show, hide, set_message, replies, clear_replies, " +
-                    "atau status."
+                    "status, atau session_end."
             )
         }
     }
@@ -3095,6 +3226,21 @@ class Tools(
             .put("has_code", OverlayStore.code.isNotEmpty())
             .put("unread", OverlayStore.unread)
             .put("replies_pending", OverlayStore.pendingReplyCount())
+            .put(
+                "indicator_enabled",
+                com.arbdevai.devmcp.ScreenIndicator.isEnabled(context),
+            )
+            .put(
+                "indicator_state",
+                com.arbdevai.devmcp.ScreenIndicator.stateName(context),
+            )
+            .put(
+                "indicator_paused",
+                com.arbdevai.devmcp.ScreenIndicator.isPaused(),
+            )
+            .put("reply_status", OverlayStore.replyStatus.name.lowercase())
+            .put("reply_status_at_ms", OverlayStore.replyStatusAtMs)
+            .put("replies_dropped", OverlayStore.droppedReplies)
     }
 
     private fun overlayMessageArg(args: JSONObject, required: Boolean): String? {

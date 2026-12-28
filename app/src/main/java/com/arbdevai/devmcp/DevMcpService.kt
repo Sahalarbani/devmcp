@@ -406,6 +406,9 @@ class DevMcpService : Service() {
     }
 
     private fun stopEverything(reason: String) {
+        // Indikator kendali layar dilepas total saat server
+        // berhenti: tidak boleh ada window nyangkut tanpa lease.
+        ScreenIndicator.forceStop()
         StatsStore.stopSampling()
         autoStopRunnable?.let { mainHandler.removeCallbacks(it) }
         autoStopRunnable = null

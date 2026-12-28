@@ -37,7 +37,9 @@ import android.widget.TextView
 import android.widget.Toast
 import com.arbdevai.devmcp.core.CrashReporter
 import com.arbdevai.devmcp.core.OverlayGeometry
+import com.arbdevai.devmcp.core.OverlayReplyStatus
 import com.arbdevai.devmcp.core.OverlayStore
+import com.arbdevai.devmcp.core.shouldAutoMinimizePanel
 import com.arbdevai.devmcp.core.ServerState
 
 /**
@@ -66,6 +68,36 @@ import com.arbdevai.devmcp.core.ServerState
 class OverlayService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
+
+    /**
+     * Panel mengambang tanpa pesan baru/balasan 10 menit jadi
+     * gelembung sendiri (v0.7.5, keluhan floating panduan lupa
+     * dimatikan): isi + badge tetap, kecuali user sedang
+     * mengetik balasan (fokus keyboard / teks belum terkirim).
+     */
+    private val autoMinimizeCheck = object : Runnable {
+        override fun run() {
+            val typing = panelFocusable ||
+                !replyInput?.text.isNullOrEmpty()
+            if (attachedView === panelView &&
+                shouldAutoMinimizePanel(
+                    nowMs = System.currentTimeMillis(),
+                    lastActivityMs = OverlayStore.lastPanelActivityMs,
+                    minimized = OverlayStore.isMinimized(),
+                    userTyping = typing,
+                )
+            ) {
+                ServerState.log(
+                    "panel arahan auto-minimize jadi gelembung " +
+                        "(10 menit tanpa aktivitas; isi, badge, dan " +
+                        "antrean balasan tetap tersimpan)"
+                )
+                setMinimized(true)
+            }
+            handler.postDelayed(this, AUTO_MINIMIZE_CHECK_MS)
+        }
+    }
+
     private lateinit var windowManager: WindowManager
 
     private var panelView: FrameLayout? = null
@@ -81,6 +113,7 @@ class OverlayService : Service() {
     private var copyButton: Button? = null
     private var replyInput: EditText? = null
     private var feedbackText: TextView? = null
+    private var replyStatusText: TextView? = null
     private var opacitySlider: SeekBar? = null
     private var opacityLabel: TextView? = null
     private var badgeText: TextView? = null
@@ -102,6 +135,8 @@ class OverlayService : Service() {
         startForegroundNotification()
         OverlayStore.listener = { handler.post { refreshContent() } }
         instance = this
+        OverlayStore.touchPanelActivity()
+        handler.postDelayed(autoMinimizeCheck, AUTO_MINIMIZE_CHECK_MS)
         showCurrent()
         OverlayStore.setVisible(true)
         ServerState.log("panel arahan tampil di atas aplikasi lain")
@@ -138,6 +173,7 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(autoMinimizeCheck)
         OverlayStore.listener = null
         removeAttached()
         OverlayStore.setVisible(false)
@@ -185,6 +221,7 @@ class OverlayService : Service() {
 
     private fun setMinimized(value: Boolean) {
         if (!value) {
+            OverlayStore.touchPanelActivity()
             // Buka lagi dari gelembung: badge arahan baru hilang.
             OverlayStore.setMinimized(false)
         } else {
@@ -374,6 +411,24 @@ class OverlayService : Service() {
         copyButton?.visibility = if (hasCode) View.VISIBLE else View.GONE
         copyButton?.isEnabled = hasCode
         badgeText?.visibility = if (OverlayStore.unread) View.VISIBLE else View.GONE
+        val statusView = replyStatusText ?: return
+        val at = OverlayStore.replyStatusAtMs
+        val time = if (at > 0) {
+            java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
+                .format(java.util.Date(at))
+        } else {
+            ""
+        }
+        statusView.text = when (OverlayStore.replyStatus) {
+            OverlayReplyStatus.WAITING ->
+                "Terkirim $time · menunggu Pablo"
+            OverlayReplyStatus.READ -> "Dibaca Pablo $time"
+            OverlayReplyStatus.CLEARED ->
+                "Antrean balasan dibersihkan agen $time"
+            OverlayReplyStatus.NONE -> ""
+        }
+        statusView.visibility =
+            if (statusView.text.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun sendReply(kind: String, text: String) {
@@ -626,6 +681,20 @@ class OverlayService : Service() {
             ).apply { topMargin = dp(6) },
         )
 
+        val replyStatus = TextView(this).apply {
+            setTextColor(Color.rgb(0xC6, 0xF1, 0x35))
+            textSize = 12f
+            visibility = View.GONE
+        }
+        replyStatusText = replyStatus
+        column.addView(
+            replyStatus,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(4) },
+        )
+
         val feedback = TextView(this).apply {
             setTextColor(Color.rgb(0x9A, 0x9A, 0x9A))
             textSize = 12f
@@ -785,6 +854,7 @@ class OverlayService : Service() {
                 ?: return false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    OverlayStore.touchPanelActivity()
                     startRawX = event.rawX
                     startRawY = event.rawY
                     startX = params.x
@@ -917,6 +987,7 @@ class OverlayService : Service() {
         private const val MIN_WIDTH_DP = 250
         private const val MIN_HEIGHT_DP = 280
         private const val BUBBLE_DP = 56
+        private const val AUTO_MINIMIZE_CHECK_MS = 30_000L
 
         @Volatile
         private var instance: OverlayService? = null

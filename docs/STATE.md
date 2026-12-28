@@ -2,6 +2,56 @@
 
 ## Status
 
+- v0.7.5 (vc27): indikator kendali layar varian A (acc user
+  2026-12-28; keluhan: saat agen memakai layar HP tidak ada tanda,
+  user bingung masih dipakai atau sudah selesai). Pill kecil di
+  atas tengah + ripple di titik sentuh HANYA untuk aksi yang
+  memerlukan layar (input, ui_tap, app launch, screencap,
+  screenrecord, ui_dump/ui_find, device lock, wake on);
+  kerja latar belakang (exec, file, install, ADB HP lain, dll)
+  tanpa indikator sama sekali. Tiga keadaan: aktif, jeda mikir
+  (redup + hitung mundur lease 90 detik sejak aksi layar
+  terakhir), selesai ("HP bebas" 2 detik lalu hilang); lease
+  habis sendiri = selesai (anti-nyangkut). Tap pill = jeda
+  kendali layar (tool layar ditolak pesan jelas, latar belakang
+  tetap jalan), tap lagi = lanjut. Screencap menyembunyikan
+  indikator sesaat (screenshot bersih), screenrecord pill tetap
+  tampil. Toggle "Indikator kendali layar" default ON di
+  Pengaturan > Panel arahan, ikut export/import backup. Tool
+  overlay action baru session_end (total tetap 35): agen wajib
+  memanggilnya sesudah selesai kerja layar. Klasifikasi + lease
+  murni di core/ScreenAction.kt dengan unit test; window overlay
+  dikelola ScreenIndicator.kt + ScreenRippleView.kt (bukan
+  service, izin sama dengan panel arahan). CI hijau; belum
+  terbukti di HP — tes: update in-app, minta agen tap/scroll/
+  screenshot, pill + ripple tampil, exec tidak memunculkan,
+  tap pill menjeda, session_end menampilkan HP bebas.
+  Syarat tambahan user hari yang sama, masuk rilis ini juga:
+  (1) trigger jalur exec: exec/exec_bg berisi input/am start/
+  monkey LAUNCHER/screencap/screenrecord/uiautomator dump ikut
+  menyalakan indikator + ripple koordinat terparse; echo/grep/cat
+  yang hanya menyebut kata layar tidak menyalakan (deteksi
+  perintah pertama per segmen shell; perintah dinamis/script
+  file di luar jangkauan deteksi string). (2) Anti lupa mati:
+  lease habis -> selesai -> window dilepas tanpa session_end
+  (unit test state machine), server Stop/service mati melepas
+  semua window (ScreenIndicator.forceStop), panel arahan
+  auto-minimize jadi gelembung sesudah 10 menit tanpa aktivitas
+  kecuali user mengetik. (3) Balasan panel tidak dijawab: akar
+  dari code = balasan hanya antre, tidak ada sinyal balik; panel
+  kini menampilkan Terkirim HH:MM menunggu / Dibaca HH:MM
+  (replies drain), health membawa overlay_replies_pending, skill
+  mewajibkan cek replies di awal sesi + sesudah set_message.
+  Audit hilang balasan: antrean persisten (restart aman), drain
+  atomik, >100 tertua terbuang kini tercatat log +
+  replies_dropped (dulu diam-diam), clear_replies eksplisit agen
+  kini terlihat di panel. (4) Rotasi layar suka aktif: akar
+  TIDAK terbukti (grep code DevMCP bersih dari setting rotasi;
+  hipotesis tile QS kena tap / exec agen / app memaksa orientasi
+  belum dibedakan), mitigasi guard sesi: snapshot rotasi awal
+  sesi, berubah selama sesi = dikembalikan di akhir sesi +
+  logNote, exec pengubah rotasi terdeteksi + peringatan, user
+  menjeda = tidak dikembalikan paksa.
 - v0.7.4 (vc26): perbaikan discovery ADB wireless sesudah kejadian
   vivo V2310 2026-12-24 (pairing terdeteksi + berhasil 2x, port
   connect tidak pernah terdeteksi, user terpaksa isi manual).

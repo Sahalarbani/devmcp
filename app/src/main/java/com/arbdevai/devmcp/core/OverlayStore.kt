@@ -38,6 +38,34 @@ data class OverlayGeometry(
 }
 
 /**
+ * Keputusan auto-minimize panel arahan (v0.7.5, murni untuk
+ * unit test): panel yang mengambang tanpa pesan baru/balasan
+ * selama 10 menit jadi gelembung sendiri (isi + badge tetap),
+ * kecuali user sedang mengetik balasan.
+ */
+fun shouldAutoMinimizePanel(
+    nowMs: Long,
+    lastActivityMs: Long,
+    minimized: Boolean,
+    userTyping: Boolean,
+): Boolean =
+    !minimized && !userTyping &&
+        nowMs - lastActivityMs >= PANEL_AUTO_MINIMIZE_MS
+
+const val PANEL_AUTO_MINIMIZE_MS = 10 * 60_000L
+
+/** Status balasan terakhir user untuk ditampilkan di panel. */
+enum class OverlayReplyStatus {
+    NONE,
+    /** Terkirim, antre menunggu agen membaca. */
+    WAITING,
+    /** Sudah dibaca agen (replies drain). */
+    READ,
+    /** Antrean dibersihkan agen tanpa dibaca (clear_replies). */
+    CLEARED,
+}
+
+/**
  * Keadaan panel overlay (v0.6.0): arahan + code dari asisten,
  * antrean balasan user, status minimize/unread, dan geometri per
  * orientasi. Dipersist di SharedPreferences privat sendiri supaya
@@ -81,6 +109,35 @@ object OverlayStore {
     private val replies = mutableListOf<OverlayReply>()
     private var nextReplyId = 1L
 
+    /**
+     * Status balasan terakhir (v0.7.5): panel menampilkan
+     * "Terkirim HH:MM · menunggu Pablo" lalu "Dibaca Pablo
+     * HH:MM" supaya user tahu chat panelnya sampai atau belum
+     * (keluhan: balasan panel kadang tidak dijawab, tanpa sinyal
+     * apa pun). Dipersist supaya restart tidak menghapus status.
+     */
+    @Volatile
+    var replyStatus: OverlayReplyStatus = OverlayReplyStatus.NONE
+        private set
+
+    @Volatile
+    var replyStatusAtMs: Long = 0L
+        private set
+
+    /** Balasan tertua yang terbuang karena antrean penuh (>100). */
+    @Volatile
+    var droppedReplies: Int = 0
+        private set
+
+    /** Aktivitas panel terakhir (pesan baru/balasan/interaksi). */
+    @Volatile
+    var lastPanelActivityMs: Long = System.currentTimeMillis()
+        private set
+
+    fun touchPanelActivity() {
+        lastPanelActivityMs = System.currentTimeMillis()
+    }
+
     @Synchronized
     fun init(context: Context) {
         if (prefs != null) return
@@ -92,6 +149,16 @@ object OverlayStore {
         unread = p.getBoolean("unread", false)
         _minimized.value = p.getBoolean("minimized", false)
         nextReplyId = p.getLong("next_reply_id", 1L)
+        replyStatus = try {
+            OverlayReplyStatus.valueOf(
+                p.getString("reply_status", "NONE") ?: "NONE"
+            )
+        } catch (e: Exception) {
+            OverlayReplyStatus.NONE
+        }
+        replyStatusAtMs = p.getLong("reply_status_at", 0L)
+        droppedReplies = p.getInt("dropped_replies", 0)
+        lastPanelActivityMs = System.currentTimeMillis()
         replies.clear()
         try {
             val arr = JSONArray(p.getString("replies", "[]") ?: "[]")
@@ -137,6 +204,7 @@ object OverlayStore {
      */
     @Synchronized
     fun setMessage(newMessage: String, newCode: String?) {
+        touchPanelActivity()
         message = newMessage
         if (newCode != null) code = newCode
         if (_minimized.value) unread = true
@@ -158,8 +226,21 @@ object OverlayStore {
             text = text,
         )
         replies.add(reply)
-        while (replies.size > MAX_REPLIES) replies.removeAt(0)
+        while (replies.size > MAX_REPLIES) {
+            replies.removeAt(0)
+            droppedReplies++
+            // Terbuang karena penuh tidak boleh diam-diam.
+            ServerState.log(
+                "peringatan: antrean balasan panel penuh " +
+                    "($MAX_REPLIES), balasan tertua terbuang " +
+                    "(total terbuang $droppedReplies)"
+            )
+        }
+        replyStatus = OverlayReplyStatus.WAITING
+        replyStatusAtMs = reply.tsMs
+        touchPanelActivity()
         persistReplies()
+        persistReplyStatus()
         notifyListener()
         return reply
     }
@@ -174,7 +255,12 @@ object OverlayStore {
         val out = replies.toList()
         if (drain && replies.isNotEmpty()) {
             replies.clear()
+            // Panel berubah "Dibaca Pablo HH:MM" (listener).
+            // Intip (drain=false) tidak menandai dibaca.
+            replyStatus = OverlayReplyStatus.READ
+            replyStatusAtMs = System.currentTimeMillis()
             persistReplies()
+            persistReplyStatus()
             notifyListener()
         }
         return out
@@ -185,10 +271,21 @@ object OverlayStore {
         val count = replies.size
         if (count > 0) {
             replies.clear()
+            replyStatus = OverlayReplyStatus.CLEARED
+            replyStatusAtMs = System.currentTimeMillis()
             persistReplies()
+            persistReplyStatus()
             notifyListener()
         }
         return count
+    }
+
+    private fun persistReplyStatus() {
+        prefs?.edit()
+            ?.putString("reply_status", replyStatus.name)
+            ?.putLong("reply_status_at", replyStatusAtMs)
+            ?.putInt("dropped_replies", droppedReplies)
+            ?.apply()
     }
 
     @Synchronized

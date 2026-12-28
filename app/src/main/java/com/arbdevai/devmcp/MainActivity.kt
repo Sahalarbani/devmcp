@@ -245,6 +245,9 @@ private fun DevMcpScreen() {
     var allowInput by remember { mutableStateOf(settings.allowInput) }
     var allowInstall by remember { mutableStateOf(settings.allowInstall) }
     var allowAdb by remember { mutableStateOf(settings.allowAdb) }
+    var screenIndicator by remember {
+        mutableStateOf(settings.screenIndicatorEnabled)
+    }
     var tunnelNotifications by remember {
         mutableStateOf(settings.tunnelNotifications)
     }
@@ -265,6 +268,10 @@ private fun DevMcpScreen() {
         allowInput = settings.allowInput
         allowInstall = settings.allowInstall
         allowAdb = settings.allowAdb
+        screenIndicator = settings.screenIndicatorEnabled
+        // Import bisa mematikan indikator: cabut jeda + pill
+        // supaya tidak nyangkut tanpa jalan keluar.
+        ScreenIndicator.applyEnabled(context, screenIndicator)
         tunnelNotifications = settings.tunnelNotifications
         wakeLock = settings.wakeLockEnabled
         tunnelProtocol = settings.tunnelProtocol
@@ -507,6 +514,12 @@ private fun DevMcpScreen() {
                         onAllowAdbChange = { value ->
                             allowAdb = value
                             settings.allowAdb = value
+                        },
+                        screenIndicator = screenIndicator,
+                        onScreenIndicatorChange = { value ->
+                            screenIndicator = value
+                            settings.screenIndicatorEnabled = value
+                            ScreenIndicator.applyEnabled(context, value)
                         },
                         tunnelNotifications = tunnelNotifications,
                         onTunnelNotificationsChange = { value ->
@@ -1078,6 +1091,8 @@ private fun SettingsTab(
     onAllowInstallChange: (Boolean) -> Unit,
     allowAdb: Boolean,
     onAllowAdbChange: (Boolean) -> Unit,
+    screenIndicator: Boolean,
+    onScreenIndicatorChange: (Boolean) -> Unit,
     tunnelNotifications: Boolean,
     onTunnelNotificationsChange: (Boolean) -> Unit,
     wakeLock: Boolean,
@@ -1334,8 +1349,12 @@ private fun SettingsTab(
             )
         }
 
-        SectionLabel("Panel arahan", R.drawable.ic_overlay, "Panel melayang berisi arahan asisten")
-        OverlayCard(overlayGranted = overlayGranted)
+        SectionLabel("Panel arahan", R.drawable.ic_overlay, "Panel melayang + indikator kendali layar")
+        OverlayCard(
+            overlayGranted = overlayGranted,
+            screenIndicator = screenIndicator,
+            onScreenIndicatorChange = onScreenIndicatorChange,
+        )
 
         SectionLabel("ADB wireless", R.drawable.ic_network, "Pair dan sambung ke HP lain tanpa kabel")
         AdbWirelessCard()
@@ -2671,7 +2690,11 @@ private fun tokenFieldColors() = OutlinedTextFieldDefaults.colors(
  * atau teks bebas) masuk antrean yang dibaca asisten.
  */
 @Composable
-private fun OverlayCard(overlayGranted: Boolean) {
+private fun OverlayCard(
+    overlayGranted: Boolean,
+    screenIndicator: Boolean,
+    onScreenIndicatorChange: (Boolean) -> Unit,
+) {
     val context = LocalContext.current
     val panelVisible by OverlayStore.visible.collectAsStateWithLifecycle()
     val panelMinimized by OverlayStore.minimized.collectAsStateWithLifecycle()
@@ -2709,6 +2732,19 @@ private fun OverlayCard(overlayGranted: Boolean) {
                     "dan landscape.",
                 color = TextMuted,
                 fontSize = 12.sp,
+            )
+            HorizontalDivider(color = DividerColor)
+            SwitchRow(
+                label = "Indikator kendali layar",
+                description = "Pill kecil di atas layar + lingkaran " +
+                    "di titik sentuh, hanya saat agen memakai layar " +
+                    "HP (tap, geser, buka aplikasi, screenshot). " +
+                    "Kerja latar belakang tidak memunculkan apa pun. " +
+                    "Ketuk pill untuk menjeda kendali layar. Butuh " +
+                    "izin tampil di atas aplikasi lain yang sama " +
+                    "dengan panel arahan.",
+                checked = screenIndicator,
+                onCheckedChange = onScreenIndicatorChange,
             )
             if (!overlayGranted) {
                 Text(

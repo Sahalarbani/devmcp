@@ -770,6 +770,22 @@ class McpHttpServer(
             payload.put("battery_warning", device.optBoolean("battery_warning"))
         }
         payload.put("tool_calls_today", ServerState.status.value.toolCallsToday)
+        // Balasan panel arahan belum dibaca + jeda kendali layar:
+        // agen melihatnya di cek health rutin, panel user tidak
+        // dibiarkan menggantung tanpa jawaban.
+        try {
+            OverlayStore.init(context)
+            payload.put(
+                "overlay_replies_pending",
+                OverlayStore.pendingReplyCount(),
+            )
+            payload.put(
+                "screen_indicator_paused",
+                com.arbdevai.devmcp.ScreenIndicator.isPaused(),
+            )
+        } catch (e: Exception) {
+            // best effort, health tidak boleh gagal karenanya
+        }
         return payload
     }
 

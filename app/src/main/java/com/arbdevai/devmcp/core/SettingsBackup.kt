@@ -30,6 +30,7 @@ object SettingsBackup {
         val allowInput: Boolean,
         val allowInstall: Boolean,
         val allowAdb: Boolean,
+        val screenIndicator: Boolean = true,
     )
 
     fun current(settings: Settings): Data = Data(
@@ -47,6 +48,7 @@ object SettingsBackup {
         allowInput = settings.allowInput,
         allowInstall = settings.allowInstall,
         allowAdb = settings.allowAdb,
+        screenIndicator = settings.screenIndicatorEnabled,
     )
 
     /** JSON export siap ditulis ke dokumen SAF pilihan user. */
@@ -67,6 +69,7 @@ object SettingsBackup {
             .put("allow_input", data.allowInput)
             .put("allow_install", data.allowInstall)
             .put("allow_adb", data.allowAdb)
+            .put("screen_indicator", data.screenIndicator)
         val stamp = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
             .format(Date())
         return JSONObject()
@@ -157,6 +160,14 @@ object SettingsBackup {
             }
             return number
         }
+        // Indikator kendali layar (v0.7.5): export lama tidak
+        // punya field ini -> ON. Nilai bukan boolean = error.
+        fun screenIndicator(): Boolean {
+            val value = body.opt("screen_indicator") ?: return true
+            return value as? Boolean ?: throw IllegalArgumentException(
+                "setting \"screen_indicator\" harus boolean di file export."
+            )
+        }
         val port = int("port")
         if (port !in Settings.MIN_PORT..Settings.MAX_PORT) {
             throw IllegalArgumentException(
@@ -186,6 +197,7 @@ object SettingsBackup {
             allowInput = bool("allow_input"),
             allowInstall = bool("allow_install"),
             allowAdb = bool("allow_adb"),
+            screenIndicator = screenIndicator(),
         )
     }
 
@@ -205,6 +217,7 @@ object SettingsBackup {
         settings.allowInput = data.allowInput
         settings.allowInstall = data.allowInstall
         settings.allowAdb = data.allowAdb
+        settings.screenIndicatorEnabled = data.screenIndicator
     }
 
     /**
@@ -232,6 +245,7 @@ object SettingsBackup {
         add("Izinkan input & ui_tap", current.allowInput, incoming.allowInput, ::boolText)
         add("Izinkan install_apk", current.allowInstall, incoming.allowInstall, ::boolText)
         add("Izinkan ADB", current.allowAdb, incoming.allowAdb, ::boolText)
+        add("Indikator kendali layar", current.screenIndicator, incoming.screenIndicator, ::boolText)
         return lines
     }
 }

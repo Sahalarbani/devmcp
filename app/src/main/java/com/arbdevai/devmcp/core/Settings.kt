@@ -148,6 +148,16 @@ class Settings(context: Context) {
             .apply()
 
     /**
+     * Indikator kendali layar (v0.7.5): pill + ripple hanya saat
+     * agen memerlukan layar HP. Default ON; mati = tidak ada
+     * indikator dan jeda kendali layar tidak berlaku.
+     */
+    var screenIndicatorEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SCREEN_INDICATOR, true)
+        set(value) = prefs.edit()
+            .putBoolean(KEY_SCREEN_INDICATOR, value).apply()
+
+    /**
      * Server sedang jalan menurut niat user (v0.4.1, auto-restart):
      * true sesudah Start berhasil, false sesudah Stop manual,
      * auto-stop, atau Start gagal. Bila service dibunuh sistem
@@ -228,6 +238,7 @@ class Settings(context: Context) {
         private const val KEY_TUNNEL_PROTOCOL = "tunnel_protocol"
         private const val KEY_TUNNEL_REPLICAS = "tunnel_replicas"
         private const val KEY_WAS_RUNNING = "was_running"
+        private const val KEY_SCREEN_INDICATOR = "screen_indicator"
         private const val KEY_TOOL_CALLS_DATE = "tool_calls_date"
         private const val KEY_TOOL_CALLS_COUNT = "tool_calls_count"
         private const val KEY_LAST_CRASH_REPORTED = "last_crash_reported_ms"
