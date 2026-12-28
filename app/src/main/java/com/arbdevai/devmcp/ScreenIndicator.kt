@@ -1,24 +1,18 @@
 package com.arbdevai.devmcp
 
-import android.animation.ObjectAnimator
-import android.animation.ValueAnimator
 import android.content.Context
-import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings as AndroidSettings
 import android.view.Gravity
-import android.view.View
 import android.view.WindowManager
-import android.widget.LinearLayout
-import android.widget.TextView
+import com.arbdevai.devmcp.core.RecordIndicatorMode
 import com.arbdevai.devmcp.core.ScreenIndicatorState
 import com.arbdevai.devmcp.core.ScreenLease
 import com.arbdevai.devmcp.core.ServerState
 import com.arbdevai.devmcp.core.Settings
+import com.arbdevai.devmcp.core.recordIndicatorMode
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -38,7 +32,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * (server multi-thread). Pill FLAG_NOT_FOCUSABLE +
  * FLAG_NOT_TOUCH_MODAL (sentuhan luar tembus, hanya pill bisa
  * ditap untuk jeda); ripple FLAG_NOT_TOUCHABLE. Screencap
- * menyembunyikan indikator sesaat; screenrecord pill tetap tampil.
+ * menyembunyikan indikator sesaat. Screenrecord (v0.7.6): pill
+ * sembunyi penuh supaya tidak ikut terekam di video, diganti
+ * notifikasi ongoing status bar yang hilang sendiri sesudah
+ * rekaman; izin notifikasi ditolak = pill tetap tampil
+ * (fallback, jangan rekam diam-diam tanpa tanda).
  */
 object ScreenIndicator {
 
@@ -46,6 +44,7 @@ object ScreenIndicator {
     private val lease = ScreenLease()
     private val handler = Handler(Looper.getMainLooper())
     private val permissionWarned = AtomicBoolean(false)
+    private val recordFallbackWarned = AtomicBoolean(false)
 
     @Volatile
     private var appContext: Context? = null
@@ -55,20 +54,23 @@ object ScreenIndicator {
 
     // Di bawah ini hanya disentuh main thread.
     private var windowManager: WindowManager? = null
-    private var pillView: LinearLayout? = null
-    private var pillBg: GradientDrawable? = null
-    private var pillDot: View? = null
-    private var pillDotBg: GradientDrawable? = null
-    private var pillText: TextView? = null
+    private var pill: ScreenPillView? = null
     private var pillAttached = false
-    private var lastPillText = ""
-    private var dotAnimator: ObjectAnimator? = null
     private var rippleView: ScreenRippleView? = null
     private var rippleAttached = false
     private var ticking = false
 
     /** >0 selama screencap: indikator disembunyikan sesaat. */
     private var captureHideCount = 0
+
+    /**
+     * >0 selama rekaman mode notifikasi: pill+ripple sembunyi,
+     * tanda di status bar. Terpisah dari captureHideCount supaya
+     * screencap di tengah rekaman tidak mengacaukan hitungan.
+     * Rekaman fallback (izin notif ditolak) tidak menambah ini:
+     * pill tetap tampil.
+     */
+    private var recordingHideCount = 0
 
     /** Keadaan terakhir yang digambar (main thread), deteksi
      * transisi lease habis -> DONE untuk restore rotasi. */
@@ -188,6 +190,15 @@ object ScreenIndicator {
     fun hideForCapture(context: Context) {
         init(context)
         synchronized(lock) { captureHideCount++ }
+        detachIndicatorAndWait()
+    }
+
+    /**
+     * Lepas pill+ripple di main thread dan tunggu selesai, supaya
+     * capture/rekaman tidak menangkap indikator. Batas tunggu:
+     * tool tidak boleh menggantung selamanya gara-gara indikator.
+     */
+    private fun detachIndicatorAndWait() {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             updateUi()
             detachRipple()
@@ -203,8 +214,6 @@ object ScreenIndicator {
             }
         }
         try {
-            // Capture tidak boleh menggantung selamanya gara-gara
-            // indikator; lewat batas ini capture jalan apa adanya.
             latch.await(600, TimeUnit.MILLISECONDS)
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
@@ -220,6 +229,64 @@ object ScreenIndicator {
         handler.post { ensureTicking() }
     }
 
+    /**
+     * Rekaman layar mulai: pill+ripple sembunyi dan notifikasi
+     * status bar tampil, ditunggu sampai pill benar-benar lepas
+     * sebelum frame pertama terekam. Izin notifikasi ditolak =
+     * fallback pill tetap tampil + log sekali. Return true bila
+     * pill disembunyikan (mode notifikasi); wajib diteruskan ke
+     * [recordingFinished] di finally/callback selesai job.
+     */
+    fun recordingStarted(context: Context, durationSec: Int?): Boolean {
+        init(context)
+        if (!isEnabled(context)) return false
+        val now = System.currentTimeMillis()
+        synchronized(lock) { lease.onRecordingStarted(now) }
+        val mode = recordIndicatorMode(
+            ScreenRecordNotification.notificationsEnabled(context)
+        )
+        val shown = mode == RecordIndicatorMode.NOTIFICATION &&
+            ScreenRecordNotification.show(context, now, durationSec)
+        if (!shown) {
+            if (recordFallbackWarned.compareAndSet(false, true)) {
+                val line = "peringatan: izin notifikasi DevMCP " +
+                    "tidak aktif, pill indikator tetap tampil " +
+                    "selama rekam layar (dan ikut terekam) supaya " +
+                    "rekaman tidak diam-diam tanpa tanda; " +
+                    "aktifkan notifikasi DevMCP untuk mode " +
+                    "status bar"
+                commandLogger?.invoke(line) ?: ServerState.log(line)
+            }
+            handler.post { ensureTicking() }
+            return false
+        }
+        recordFallbackWarned.set(false)
+        synchronized(lock) { recordingHideCount++ }
+        detachIndicatorAndWait()
+        return true
+    }
+
+    /**
+     * Rekaman selesai/gagal/timeout: notifikasi dibatalkan (bila
+     * tidak ada rekaman mode notifikasi lain yang jalan), pill
+     * kembali tampil dengan lease diperpanjang. Sesi yang sudah
+     * ditutup session_end di tengah rekaman tidak dihidupkan lagi.
+     */
+    fun recordingFinished(context: Context, hidPill: Boolean) {
+        init(context)
+        val cancelNotification = synchronized(lock) {
+            lease.onRecordingFinished(System.currentTimeMillis())
+            if (hidPill && recordingHideCount > 0) {
+                recordingHideCount--
+            }
+            hidPill && recordingHideCount == 0
+        }
+        if (cancelNotification) {
+            ScreenRecordNotification.cancel(context)
+        }
+        handler.post { ensureTicking() }
+    }
+
     /** Toggle Pengaturan: mati = pill hilang + jeda dicabut;
      * nyala = berlaku mulai aksi layar berikutnya. */
     fun applyEnabled(context: Context, enabled: Boolean) {
@@ -229,8 +296,10 @@ object ScreenIndicator {
                 val paused = lease.paused
                 lease.clearPauseAndSession()
                 captureHideCount = 0
+                recordingHideCount = 0
                 paused
             }
+            appContext?.let { ScreenRecordNotification.cancel(it) }
             // User menjeda = dia ambil alih, rotasi tidak
             // dikembalikan paksa. Selain itu sesi berakhir di
             // sini, rotasi dikembalikan seperti akhir sesi biasa.
@@ -257,8 +326,10 @@ object ScreenIndicator {
             val paused = lease.paused
             lease.clearPauseAndSession()
             captureHideCount = 0
+            recordingHideCount = 0
             paused
         }
+        appContext?.let { ScreenRecordNotification.cancel(it) }
         if (!wasPaused) {
             RotationGuard.onSessionEnded()
         } else {
@@ -336,7 +407,7 @@ object ScreenIndicator {
                 state = lease.stateAt(now),
                 label = lease.lastLabel,
                 remainingSec = lease.remainingSeconds(now),
-                hiddenForCapture = captureHideCount > 0,
+                hidden = captureHideCount > 0 || recordingHideCount > 0,
             )
         }
         val stateEnum = snapshot.state
@@ -352,7 +423,7 @@ object ScreenIndicator {
         val label = snapshot.label
         val remaining = snapshot.remainingSec
         val show = stateEnum != ScreenIndicatorState.IDLE &&
-            !snapshot.hiddenForCapture &&
+            !snapshot.hidden &&
             (settings?.screenIndicatorEnabled ?: true) &&
             canDraw()
         if (!show) {
@@ -360,12 +431,12 @@ object ScreenIndicator {
             return stateEnum
         }
         val ctx = appContext ?: return stateEnum
-        val pill = pillView ?: buildPill(ctx).also { pillView = it }
+        val pillView = pill ?: ScreenPillView(ctx) { onPillTap() }
+            .also { pill = it }
         if (!pillAttached) {
             try {
-                wm(ctx).addView(pill, pillParams(ctx))
+                wm(ctx).addView(pillView.view, pillView.layoutParams())
                 pillAttached = true
-                lastPillText = ""
             } catch (e: Exception) {
                 // Izin dicabut di tengah / window ditolak sistem:
                 // indikator menyerah diam-diam, tool tidak kena.
@@ -383,95 +454,20 @@ object ScreenIndicator {
                 "Kendali layar dijeda · tap buat lanjut"
             ScreenIndicatorState.IDLE -> ""
         }
-        if (text != lastPillText) {
-            pillText?.text = text
-            lastPillText = text
-        }
-        val accent = when (stateEnum) {
-            ScreenIndicatorState.PAUSED -> Color.rgb(0xFF, 0x5A, 0x5A)
-            ScreenIndicatorState.THINKING -> Color.rgb(0x8A, 0x9A, 0x6B)
-            else -> Color.rgb(0xC6, 0xF1, 0x35)
-        }
-        pillBg?.setStroke(dp(ctx, 1), accent)
-        pillDotBg?.setColor(accent)
-        pill.alpha = if (stateEnum == ScreenIndicatorState.THINKING) {
-            0.82f
-        } else {
-            1f
-        }
-        val pulse = stateEnum == ScreenIndicatorState.ACTIVE ||
-            stateEnum == ScreenIndicatorState.THINKING
-        if (pulse) startDotPulse() else stopDotPulse()
+        pillView.render(stateEnum, text)
         return stateEnum
     }
 
     private fun detachPill() {
-        stopDotPulse()
-        val pill = pillView ?: return
+        val pillView = pill ?: return
+        pillView.onDetached()
         if (!pillAttached) return
         try {
-            appContext?.let { wm(it).removeView(pill) }
+            appContext?.let { wm(it).removeView(pillView.view) }
         } catch (e: Exception) {
             // Sudah lepas (izin dicabut sistem); abaikan.
         }
         pillAttached = false
-        lastPillText = ""
-    }
-
-    private fun startDotPulse() {
-        val dot = pillDot ?: return
-        if (dotAnimator?.isStarted == true) return
-        dotAnimator = ObjectAnimator.ofFloat(dot, "alpha", 1f, 0.25f).apply {
-            duration = 550
-            repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
-            start()
-        }
-    }
-
-    private fun stopDotPulse() {
-        dotAnimator?.cancel()
-        dotAnimator = null
-        pillDot?.alpha = 1f
-    }
-
-    private fun buildPill(ctx: Context): LinearLayout {
-        val bg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(ctx, 20).toFloat()
-            setColor(Color.argb(235, 0x10, 0x14, 0x1A))
-            setStroke(dp(ctx, 1), Color.rgb(0xC6, 0xF1, 0x35))
-        }
-        pillBg = bg
-        val root = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = bg
-            setPadding(dp(ctx, 12), dp(ctx, 6), dp(ctx, 12), dp(ctx, 6))
-            setOnClickListener { onPillTap() }
-        }
-        val dotBg = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.rgb(0xC6, 0xF1, 0x35))
-        }
-        pillDotBg = dotBg
-        val dot = View(ctx).apply { background = dotBg }
-        pillDot = dot
-        root.addView(
-            dot,
-            LinearLayout.LayoutParams(dp(ctx, 8), dp(ctx, 8)).apply {
-                rightMargin = dp(ctx, 7)
-            },
-        )
-        val text = TextView(ctx).apply {
-            setTextColor(Color.WHITE)
-            textSize = 12.5f
-            setTypeface(typeface, Typeface.BOLD)
-            maxLines = 1
-        }
-        pillText = text
-        root.addView(text)
-        return root
     }
 
     private fun onPillTap() {
@@ -498,32 +494,6 @@ object ScreenIndicator {
         ensureTicking()
     }
 
-    private fun pillParams(ctx: Context): WindowManager.LayoutParams {
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT,
-        )
-        params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        params.y = statusBarHeight(ctx) + dp(ctx, 8)
-        return params
-    }
-
-    private fun statusBarHeight(ctx: Context): Int {
-        val id = ctx.resources.getIdentifier(
-            "status_bar_height", "dimen", "android"
-        )
-        return if (id > 0) {
-            ctx.resources.getDimensionPixelSize(id)
-        } else {
-            dp(ctx, 24)
-        }
-    }
-
     // ------------------------------------------------------------------
     // Layer ripple (main thread saja)
     // ------------------------------------------------------------------
@@ -537,7 +507,10 @@ object ScreenIndicator {
         swipe: Boolean,
     ) {
         val ctx = appContext ?: return
-        if (synchronized(lock) { captureHideCount > 0 }) return
+        if (synchronized(lock) {
+                captureHideCount > 0 || recordingHideCount > 0
+            }
+        ) return
         val view = rippleView ?: ScreenRippleView(ctx) { detachRipple() }
             .also { rippleView = it }
         if (!rippleAttached) {
@@ -584,14 +557,12 @@ object ScreenIndicator {
         windowManager ?: ctx.getSystemService(WindowManager::class.java)
             .also { windowManager = it }
 
-    private fun dp(ctx: Context, value: Int): Int =
-        (value * ctx.resources.displayMetrics.density).toInt()
 
     private data class Snapshot(
         val state: ScreenIndicatorState,
         val label: String,
         val remainingSec: Long,
-        val hiddenForCapture: Boolean,
+        val hidden: Boolean,
     )
 
     private const val TICK_MS = 200L

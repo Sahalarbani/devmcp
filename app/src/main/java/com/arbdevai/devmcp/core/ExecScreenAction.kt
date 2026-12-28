@@ -28,6 +28,10 @@ data class ExecScreenAction(
     val rotationChange: Boolean = false,
     /** Command mengambil screenshot (indikator disembunyikan). */
     val screencap: Boolean = false,
+    /** Command merekam layar (pill sembunyi, notif status bar). */
+    val screenrecord: Boolean = false,
+    /** --time-limit rekaman dalam detik, bila terparse. */
+    val recordDurationSec: Int? = null,
 )
 
 /**
@@ -40,14 +44,27 @@ fun classifyExecCommand(command: String): ExecScreenAction? {
     var first: ExecScreenAction? = null
     var rotation = false
     var screencap = false
+    var screenrecord = false
+    var recordDurationSec: Int? = null
     for (segment in splitShellSegments(command)) {
         val action = classifySegment(segment) ?: continue
         if (first == null) first = action
         if (action.rotationChange) rotation = true
         if (action.screencap) screencap = true
+        if (action.screenrecord) {
+            screenrecord = true
+            if (recordDurationSec == null) {
+                recordDurationSec = action.recordDurationSec
+            }
+        }
     }
     val base = first ?: return null
-    return base.copy(rotationChange = rotation, screencap = screencap)
+    return base.copy(
+        rotationChange = rotation,
+        screencap = screencap,
+        screenrecord = screenrecord,
+        recordDurationSec = recordDurationSec,
+    )
 }
 
 private fun classifySegment(segment: String): ExecScreenAction? {
@@ -86,7 +103,11 @@ private fun classifySegment(segment: String): ExecScreenAction? {
             null
         }
         "screencap" -> ExecScreenAction("Screenshot", screencap = true)
-        "screenrecord" -> ExecScreenAction("Rekam layar")
+        "screenrecord" -> ExecScreenAction(
+            label = "Rekam layar",
+            screenrecord = true,
+            recordDurationSec = parseTimeLimit(args),
+        )
         "uiautomator" -> if (args.firstOrNull() == "dump") {
             ExecScreenAction("Lihat layar")
         } else {
@@ -128,6 +149,19 @@ private fun inputAction(args: List<String>): ExecScreenAction? =
         "text" -> ExecScreenAction("Ketik")
         else -> null
     }
+
+/** --time-limit N atau --time-limit=N dari argumen screenrecord. */
+private fun parseTimeLimit(args: List<String>): Int? {
+    for ((index, arg) in args.withIndex()) {
+        if (arg == "--time-limit") {
+            return args.getOrNull(index + 1)?.toIntOrNull()
+        }
+        if (arg.startsWith("--time-limit=")) {
+            return arg.substringAfter('=').toIntOrNull()
+        }
+    }
+    return null
+}
 
 private fun activityAction(args: List<String>): ExecScreenAction? =
     when (args.firstOrNull()) {

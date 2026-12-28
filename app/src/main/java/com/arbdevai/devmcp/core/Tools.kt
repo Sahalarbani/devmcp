@@ -289,7 +289,7 @@ class Tools(
         ),
         ToolDef(
             name = "screenrecord",
-            description = "Rekam layar ke file MP4 (via screenrecord). Kembalikan path + ukuran + durasi + apakah layar sedang nyala (bila layar mati, rekaman hitam). Unduh via read_file_chunk.",
+            description = "Rekam layar ke file MP4 (via screenrecord). Selama rekaman pill indikator sembunyi (tidak ikut terekam) dan diganti notifikasi ongoing di status bar yang hilang sendiri sesudah rekaman selesai; bila izin notifikasi DevMCP ditolak, pill tetap tampil selama rekaman sebagai fallback. Kembalikan path + ukuran + durasi + apakah layar sedang nyala (bila layar mati, rekaman hitam). Unduh via read_file_chunk.",
             inputSchema = schema(
                 properties = mapOf(
                     "duration" to prop("integer", "Durasi detik, 1..180, default 10"),
@@ -511,7 +511,7 @@ class Tools(
         ),
         ToolDef(
             name = "overlay",
-            description = "Panel arahan melayang di atas aplikasi lain (mis. saat user di Roblox Studio Lite). action 'show' {message?, code?}: tampilkan panel (membuka dari gelembung) dan opsional sekalian set arahan/code. action 'set_message' {message, code?}: kirim arahan baru; panel ditampilkan bila belum tampil, bila sedang minimized tetap jadi gelembung dengan badge arahan baru. code kosong (\"\") membersihkan code, code tidak diisi = code lama dipertahankan; tombol Salin code di panel menyalin code saat user mengetuknya. action 'hide': sembunyikan panel + gelembung (arahan/code tetap tersimpan). action 'replies' {drain? default true}: baca antrean balasan user dari panel (tombol cepat Udah/Bingung/Error dan teks bebas); drain=true mengosongkan antrean sesudah dibaca. action 'clear_replies': kosongkan antrean tanpa membaca. action 'status': izin overlay, panel tampil/minimized, ada arahan/code, badge unread, jumlah balasan menunggu, keadaan indikator kendali layar. action 'session_end': tutup sesi kendali layar sekarang (pill indikator berubah Selesai/HP bebas lalu hilang); WAJIB dipanggil sesudah selesai kerja yang memakai layar HP user. Indikator pill+ripple tampil otomatis hanya saat tool memerlukan layar (input, ui_tap, app launch, screencap, screenrecord, ui_dump/ui_find, device lock, wake on); kerja latar belakang tidak memunculkan indikator. User bisa menjeda kendali layar dengan tap pill: selama jeda tool layar ditolak dengan pesan jelas, tool latar belakang tetap jalan. Izin tampil di atas aplikasi lain harus diaktifkan user dulu di DevMCP tab Pengaturan > Panel arahan; show tanpa izin = error jelas. Isi arahan/code/balasan tidak masuk log, hanya panjangnya.",
+            description = "Panel arahan melayang di atas aplikasi lain (mis. saat user di Roblox Studio Lite). action 'show' {message?, code?}: tampilkan panel (membuka dari gelembung) dan opsional sekalian set arahan/code. action 'set_message' {message, code?}: kirim arahan baru; panel ditampilkan bila belum tampil, bila sedang minimized tetap jadi gelembung dengan badge arahan baru. code kosong (\"\") membersihkan code, code tidak diisi = code lama dipertahankan; tombol Salin code di panel menyalin code saat user mengetuknya. action 'hide': sembunyikan panel + gelembung (arahan/code tetap tersimpan). action 'replies' {drain? default true}: baca antrean balasan user dari panel (tombol cepat Udah/Bingung/Error dan teks bebas); drain=true mengosongkan antrean sesudah dibaca. action 'clear_replies': kosongkan antrean tanpa membaca. action 'status': izin overlay, panel tampil/minimized, ada arahan/code, badge unread, jumlah balasan menunggu, keadaan indikator kendali layar. action 'session_end': tutup sesi kendali layar sekarang (pill indikator berubah Selesai/HP bebas lalu hilang); WAJIB dipanggil sesudah selesai kerja yang memakai layar HP user. Indikator pill+ripple tampil otomatis hanya saat tool memerlukan layar (input, ui_tap, app launch, screencap, screenrecord, ui_dump/ui_find, device lock, wake on); selama screenrecord pill sembunyi dan diganti notifikasi status bar yang hilang sendiri sesudah rekaman (izin notifikasi ditolak = pill tetap tampil); kerja latar belakang tidak memunculkan indikator. User bisa menjeda kendali layar dengan tap pill: selama jeda tool layar ditolak dengan pesan jelas, tool latar belakang tetap jalan. Izin tampil di atas aplikasi lain harus diaktifkan user dulu di DevMCP tab Pengaturan > Panel arahan; show tanpa izin = error jelas. Isi arahan/code/balasan tidak masuk log, hanya panjangnya.",
             inputSchema = schema(
                 properties = mapOf(
                     "action" to prop("string", "\"show\", \"hide\", \"set_message\", \"replies\", \"clear_replies\", \"status\" atau \"session_end\""),
@@ -642,11 +642,51 @@ class Tools(
                 com.arbdevai.devmcp.ScreenIndicator
                     .hideForCapture(context)
             }
+            // Rekam layar (v0.7.6): tool screenrecord dan exec/
+            // exec_bg terdeteksi screenrecord. Pill sembunyi +
+            // notifikasi status bar selama rekaman (fallback pill
+            // bila izin notifikasi ditolak). exec_bg asinkron:
+            // penutupnya callback selesai job, bukan finally
+            // handler yang selesai jauh sebelum rekamannya.
+            val isRecording = name == "screenrecord" ||
+                execAction?.screenrecord == true
+            val recordDurationSec = when {
+                name == "screenrecord" ->
+                    if (args.has("duration") &&
+                        !args.isNull("duration")
+                    ) {
+                        args.optInt("duration", 10)
+                    } else {
+                        10
+                    }
+                else -> execAction?.recordDurationSec
+            }
+            var recordingHidPill = false
+            var recordingClosedByJob = false
+            if (isRecording) {
+                recordingHidPill = com.arbdevai.devmcp.ScreenIndicator
+                    .recordingStarted(context, recordDurationSec)
+            }
             try {
                 val result = tool.handler(args)
+                if (isRecording && name == "exec_bg") {
+                    val jobId = result.optString("job_id", "")
+                    if (jobId.isNotEmpty()) {
+                        recordingClosedByJob = true
+                        val hidPill = recordingHidPill
+                        jobManager.registerOnFinished(jobId) {
+                            com.arbdevai.devmcp.ScreenIndicator
+                                .recordingFinished(context, hidPill)
+                        }
+                    }
+                }
                 StatsStore.recordTool(name, error = false)
                 result
             } finally {
+                if (isRecording && !recordingClosedByJob) {
+                    com.arbdevai.devmcp.ScreenIndicator
+                        .recordingFinished(context, recordingHidPill)
+                }
                 if (hideForExecCapture) {
                     com.arbdevai.devmcp.ScreenIndicator
                         .restoreAfterCapture(context)

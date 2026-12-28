@@ -30,6 +30,15 @@ class JobManager(
 
     private val jobs = ConcurrentHashMap<String, Job>()
 
+    /**
+     * Callback sekali-jalan saat job selesai (v0.7.6: menutup
+     * notifikasi rekaman exec_bg screenrecord, yang handler-nya
+     * selesai jauh sebelum rekamannya). Watcher yang memanggil,
+     * termasuk jalur job_kill (proses mati = watcher bangun).
+     */
+    private val finishCallbacks =
+        ConcurrentHashMap<String, () -> Unit>()
+
     fun runningCount(): Int = jobs.values.count { it.process.isAlive }
 
     /**
@@ -114,6 +123,11 @@ class JobManager(
                 script.delete()
                 pidFile.delete()
                 publishJobs()
+                try {
+                    finishCallbacks.remove(jobId)?.invoke()
+                } catch (e: Exception) {
+                    // Callback tidak boleh menggagalkan watcher.
+                }
             }
         }.apply { isDaemon = true; name = "devmcp-job-$jobId"; start() }
         commandLog.logNote(
@@ -124,6 +138,35 @@ class JobManager(
             .put("job_id", jobId)
             .put("pid", jobPid)
             .put("log", logFile.absolutePath)
+    }
+
+    /**
+     * Daftarkan callback selesai untuk job yang baru dimulai.
+     * Job yang sudah selesai sebelum pendaftaran: callback
+     * langsung dipanggil, tidak hilang.
+     */
+    fun registerOnFinished(jobId: String, callback: () -> Unit) {
+        val job = jobs[jobId]
+        if (job == null || !job.process.isAlive) {
+            try {
+                callback()
+            } catch (e: Exception) {
+                // Sama seperti jalur watcher: jangan gagalkan tool.
+            }
+            return
+        }
+        finishCallbacks[jobId] = callback
+        // Balapan: job selesai di antara cek dan daftar, watcher
+        // sudah lewat. Cek ulang dan panggil sendiri bila perlu.
+        if (!job.process.isAlive &&
+            finishCallbacks.remove(jobId) != null
+        ) {
+            try {
+                callback()
+            } catch (e: Exception) {
+                // Abaikan, sama seperti di atas.
+            }
+        }
     }
 
     fun status(jobId: String): JSONObject {

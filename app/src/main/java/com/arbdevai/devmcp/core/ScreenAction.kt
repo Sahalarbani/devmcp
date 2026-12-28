@@ -77,6 +77,14 @@ class ScreenLease {
         private set
 
     private var runningTools = 0
+
+    /**
+     * Rekaman layar berjalan (v0.7.6). Terpisah dari runningTools
+     * karena exec_bg screenrecord selesai di handler jauh sebelum
+     * rekamannya selesai: lease tidak boleh kedaluwarsa di tengah
+     * rekaman, dan pill harus kembali tampil sesudahnya.
+     */
+    private var runningRecordings = 0
     private var activeUntilMs = 0L
     private var leaseUntilMs = 0L
     private var doneUntilMs = 0L
@@ -115,6 +123,29 @@ class ScreenLease {
         leaseUntilMs = nowMs + LEASE_MS
     }
 
+    /** Rekaman layar mulai (pill sembunyi, notif status bar). */
+    fun onRecordingStarted(nowMs: Long) {
+        runningRecordings++
+        if (sessionOpen) {
+            leaseUntilMs = maxOf(leaseUntilMs, nowMs + LEASE_MS)
+        }
+    }
+
+    /**
+     * Rekaman selesai: lease diperpanjang dari sekarang supaya
+     * pill kembali tampil sebagai tanda sesi masih dipegang.
+     * Bila sesi sudah ditutup session_end di tengah rekaman,
+     * tidak menghidupkan sesi lagi.
+     */
+    fun onRecordingFinished(nowMs: Long) {
+        if (runningRecordings > 0) runningRecordings--
+        if (!sessionOpen || paused) return
+        activeUntilMs = nowMs + ACTIVE_GRACE_MS
+        leaseUntilMs = nowMs + LEASE_MS
+    }
+
+    fun isRecording(): Boolean = runningRecordings > 0
+
     /** Perpanjangan lease tanpa tool baru (mis. sesudah screencap). */
     fun extendLease(nowMs: Long) {
         if (!sessionOpen || paused) return
@@ -130,6 +161,9 @@ class ScreenLease {
         if (!sessionOpen || paused) return false
         sessionOpen = false
         runningTools = 0
+        // runningRecordings sengaja tidak direset: rekaman yang
+        // masih jalan tetap harus menutup notifikasinya sendiri
+        // lewat onRecordingFinished, tanpa menghidupkan sesi.
         activeUntilMs = 0L
         leaseUntilMs = 0L
         doneUntilMs = nowMs + DONE_MS
@@ -149,6 +183,9 @@ class ScreenLease {
             return false
         }
         if (!sessionOpen) return null
+        // Selama rekaman pill sembunyi; jeda lewat pill memang
+        // tidak tersedia (notifikasi hanya info, tanpa tombol).
+        if (runningRecordings > 0) return null
         paused = true
         return true
     }
@@ -158,6 +195,7 @@ class ScreenLease {
         paused = false
         sessionOpen = false
         runningTools = 0
+        runningRecordings = 0
         activeUntilMs = 0L
         leaseUntilMs = 0L
         doneUntilMs = 0L
@@ -170,7 +208,9 @@ class ScreenLease {
      */
     fun stateAt(nowMs: Long): ScreenIndicatorState {
         if (paused) return ScreenIndicatorState.PAUSED
-        if (sessionOpen && runningTools == 0 && nowMs >= leaseUntilMs) {
+        if (sessionOpen && runningTools == 0 &&
+            runningRecordings == 0 && nowMs >= leaseUntilMs
+        ) {
             sessionOpen = false
             activeUntilMs = 0L
             leaseUntilMs = 0L
@@ -178,7 +218,9 @@ class ScreenLease {
         }
         if (nowMs < doneUntilMs) return ScreenIndicatorState.DONE
         if (!sessionOpen) return ScreenIndicatorState.IDLE
-        if (runningTools > 0 || nowMs < activeUntilMs) {
+        if (runningTools > 0 || runningRecordings > 0 ||
+            nowMs < activeUntilMs
+        ) {
             return ScreenIndicatorState.ACTIVE
         }
         return ScreenIndicatorState.THINKING
